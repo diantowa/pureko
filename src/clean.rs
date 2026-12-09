@@ -1,7 +1,9 @@
 //! Carry out the chosen actions, several at once. Every path goes through the guard first.
 
 use crate::guard::Guard;
+use crate::history::History;
 use crate::model::{Action, Item};
+use crate::trash::move_to_trash;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::fs;
@@ -17,7 +19,7 @@ pub enum Progress<'a> {
 /// Returns how many failed (each failure is reported through `progress`).
 /// Runs up to `jobs` items at a time, biggest first, then the root-owned ones one by one at
 /// the end: sudo asks for a password on the terminal and parallel prompts would garble it.
-pub fn run(items: &[Item], guard: &Guard, jobs: usize, progress: impl Fn(Progress<'_>) + Sync) -> usize {
+pub fn run(items: &[Item], guard: &Guard, history: &History, jobs: usize, progress: impl Fn(Progress<'_>) + Sync) -> usize {
     let (admin, user): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| matches!(i.action, Action::AdminEmpty));
     let mut user = user;
     // Longest first: the big `node_modules` should not be the one left running alone at the end.
@@ -26,6 +28,7 @@ pub fn run(items: &[Item], guard: &Guard, jobs: usize, progress: impl Fn(Progres
     let one = |item: &&Item| {
         progress(Progress::Start(item));
         let result = apply(item, guard).map_err(|e| format!("{e:#}"));
+        history.record(item, result.as_ref().err().map(String::as_str));
         progress(Progress::Done(item, result.as_ref().err().map(String::as_str)));
         usize::from(result.is_err())
     };
@@ -53,6 +56,25 @@ fn apply(item: &Item, guard: &Guard) -> Result<()> {
             }
             first_err.map_or(Ok(()), Err)
         }
+        Action::Trash => {
+            guard.check_pick(&item.path)?;
+            unload(&item.path);
+            move_to_trash(&item.path)
+        }
+        Action::RemovePicked => {
+            guard.check_pick(&item.path)?;
+            unload(&item.path);
+            remove(&item.path)
+        }
+        Action::Forget(bundle_id) => {
+            let out = Command::new("/usr/bin/tccutil")
+                .args(["reset", "All", bundle_id])
+                .stdin(Stdio::null())
+                .output()
+                .context("cannot start tccutil")?;
+            ensure!(out.status.success(), "tccutil failed: {}", reason(&out.stderr));
+            Ok(())
+        }
         Action::AdminEmpty => {
             guard.check_contents(&item.path)?;
             // sudo asks on /dev/tty, so capturing the output still shows the password prompt.
@@ -69,11 +91,8 @@ fn apply(item: &Item, guard: &Guard) -> Result<()> {
         }
         Action::Run { program, args } => {
             // Captured, so the tool's own chatter never lands in pureko's screen.
-            let out = Command::new(program)
-                .args(*args)
-                .stdin(Stdio::null())
-                .output()
-                .with_context(|| format!("cannot start `{program}`"))?;
+            let out =
+                Command::new(program).args(*args).stdin(Stdio::null()).output().with_context(|| format!("cannot start `{program}`"))?;
             ensure!(out.status.success(), "`{program} {}` failed: {}", args.join(" "), reason(&out.stderr));
             Ok(())
         }
@@ -82,7 +101,7 @@ fn apply(item: &Item, guard: &Guard) -> Result<()> {
 
 /// The most telling stderr line: the first one that says "error", else the last non-empty one.
 /// (Node's last line is just "Node.js vXX", which explains nothing.)
-fn reason(stderr: &[u8]) -> String {
+pub fn reason(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines
@@ -90,6 +109,24 @@ fn reason(stderr: &[u8]) -> String {
         .find(|l| l.to_ascii_lowercase().contains("error"))
         .or(lines.last())
         .map_or_else(|| "no error output".to_string(), |l| (*l).to_string())
+}
+
+/// A login item's plist in ~/Library/LaunchAgents: stop the job first, or it keeps running
+/// (and may put its app's files back) until the next logout.
+fn unload(path: &Path) {
+    let agent = path.parent().and_then(Path::file_name).is_some_and(|n| n == "LaunchAgents");
+    if !agent || path.extension().is_none_or(|e| e != "plist") {
+        return;
+    }
+    let Some(uid) = uid() else { return };
+    // Fails harmlessly when the job isn't loaded.
+    let _ = Command::new("/bin/launchctl").arg("bootout").arg(format!("gui/{uid}")).arg(path).stdin(Stdio::null()).output();
+}
+
+/// Who pureko runs as (`id -u`); `None` if that can't be told.
+pub fn uid() -> Option<u32> {
+    let out = Command::new("/usr/bin/id").arg("-u").stdin(Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 /// `remove_dir_all` does not follow symlinks, so a link inside is removed, not its target.

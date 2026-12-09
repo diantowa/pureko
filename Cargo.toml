@@ -1,15 +1,16 @@
 [package]
 name = "pureko"
-description = "プレコ: one-command disk cleanup for a macOS dev machine: build artifacts, package caches, app caches, system junk, browser signing clones."
+description = "プレコ: frees disk space on a Mac. Dev junk, caches, apps and their leftovers, with a guard on every delete and a trace for agents."
 edition = "2024"
 rust-version = "1.88"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT"
-repository = "https://github.com/wahyudichrisdianto/pureko"
+repository = "https://github.com/diantowa/pureko"
+homepage = "https://pureko.diantowa.com"
 readme = "README.md"
-keywords = ["cleanup", "disk", "macos", "cache", "cli"]
+keywords = ["cleanup", "disk", "macos", "uninstall", "cli"]
 categories = ["command-line-utilities", "filesystem"]
-exclude = ["/target"]
+include = ["/src", "/skills", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md", "/SECURITY.md"]
 
 [lints.rust]
 unsafe_code = "forbid"

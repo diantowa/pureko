@@ -54,8 +54,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
             let item = match &spec.tool {
                 None => Item::new(Category::Cache, spec.label, path, Action::Empty),
                 Some(t) => {
-                    let mut item =
-                        Item::new(Category::Cache, spec.label, path, Action::Run { program: t.program, args: t.clean });
+                    let mut item = Item::new(Category::Cache, spec.label, path, Action::Run { program: t.program, args: t.clean });
                     item.approx = t.program == "pnpm";
                     item.blocked = health(t);
                     item
@@ -69,7 +68,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
 /// `None` when the tool is usable, otherwise why it isn't.
 fn health(t: &Tool) -> Option<String> {
     if !on_path(t.program) {
-        return Some(format!("{} not installed", t.program));
+        return Some(format!("{} is not installed", t.program));
     }
     let ok = Command::new(t.program)
         .args(t.probe)
@@ -78,5 +77,5 @@ fn health(t: &Tool) -> Option<String> {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
-    (!ok).then(|| format!("{} is broken ({} fails)", t.program, t.probe.join(" ")))
+    (!ok).then(|| format!("{} is broken: reinstall it", t.program))
 }

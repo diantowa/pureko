@@ -1,52 +1,121 @@
 //! pureko (プレコ, the pleco / ikan sapu-sapu): eats the junk off a macOS dev machine's disk.
 
 mod clean;
+mod diy;
 mod guard;
+mod history;
+mod menu;
 mod model;
 mod scan;
 mod size;
+#[cfg(test)]
+mod testing;
+mod trace;
+mod trash;
 mod ui;
+mod uninstall;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
+use menu::Mode;
 use model::{Action, Category, Item, human};
+use scan::Stream;
+use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ui::Exit;
 
-/// Find and remove build artifacts, package caches, app caches, system junk, browser signing
-/// clones, the Trash and old installers.
+/// Frees disk space on your Mac.
 ///
-/// With no flags: one screen that fills in while scanning; `enter`, `y` cleans.
+/// Run it with no options: pick what to free up from the first screen. Look around freely
+/// (press ? for help); nothing is deleted until you confirm.
 #[derive(Parser)]
-#[command(name = "pureko", version)]
+#[command(name = "pureko", version, after_help = EXAMPLES)]
 struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+
     /// Only show what would be cleaned; delete nothing.
-    #[arg(short = 'n', long)]
+    #[arg(short = 'n', long, global = true)]
     dry_run: bool,
 
-    /// Clean every item that isn't blocked, without prompts.
-    #[arg(short, long, conflicts_with = "dry_run")]
+    /// Clean every item that is selected by default, without prompts.
+    #[arg(short, long, conflicts_with = "dry_run", global = true)]
     yes: bool,
 
     /// Limit to these categories (comma-separated).
-    #[arg(short, long, value_enum, value_delimiter = ',')]
+    #[arg(short, long, value_enum, value_delimiter = ',', global = true)]
     only: Vec<Category>,
 
-    /// Where to look for project build artifacts (repeatable). Default: your home folder.
-    #[arg(short, long = "root", value_name = "DIR")]
+    /// Where to look for project build files (repeatable). Default: your home folder.
+    #[arg(short, long = "root", value_name = "DIR", global = true)]
     roots: Vec<PathBuf>,
 
     /// How many items to clean at the same time. Default: number of CPU cores.
-    #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=64))]
+    #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=64), global = true)]
     jobs: Option<u16>,
 
-    /// Treat a project as junk only after this many idle days.
-    #[arg(short, long, default_value_t = 14, value_name = "DAYS")]
+    /// Treat a project as left alone after this many idle days.
+    #[arg(short, long, default_value_t = 14, value_name = "DAYS", global = true)]
     min_idle: u64,
 }
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Old build files from projects you left alone.
+    Dev,
+    /// Caches, system and browser leftovers, the Trash, old installers.
+    Junk,
+    /// Remove apps and what they leave behind.
+    Uninstall,
+    /// Browse your folders and mark what goes yourself, at your own risk.
+    Diy {
+        /// Where to start. Default: your home folder.
+        dir: Option<PathBuf>,
+    },
+    /// Everything an app, or what is left of one, keeps on this Mac.
+    Trace {
+        /// An app name ("Zoom"), a bundle id (us.zoom.xos) or a path to an .app.
+        query: String,
+        /// One JSON object, for scripts and AI agents.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move these to the Trash: paths, or targets from trace.
+    Trash {
+        #[arg(required = true, value_name = "TARGET")]
+        targets: Vec<String>,
+        /// Allow targets marked ⚠ (only needed with delete).
+        #[arg(long)]
+        risky: bool,
+    },
+    /// Delete these for good, no undo: paths, or targets from trace.
+    Delete {
+        #[arg(required = true, value_name = "TARGET")]
+        targets: Vec<String>,
+        /// Allow targets marked ⚠: the user agreed to lose them.
+        #[arg(long)]
+        risky: bool,
+    },
+}
+
+const DEV: [Category; 1] = [Category::Dev];
+const JUNK: [Category; 6] = [Category::Cache, Category::App, Category::System, Category::Browser, Category::Trash, Category::Installers];
+
+const EXAMPLES: &str = "\
+Examples:
+  pureko                 start here: pick what to free up
+  pureko dev -n          list old build files, delete nothing
+  pureko junk -y -j 4    clean caches and leftovers, 4 at a time, no questions
+  pureko uninstall       remove apps with their leftovers
+  pureko diy ~/Movies    browse a folder and pick what goes yourself
+  pureko trace zoom      everything Zoom keeps on this Mac
+  pureko trash ~/Library/Caches/us.zoom.xos --yes
+
+Categories for -o: dev, cache, app, system, browser, trash, installers";
 
 fn main() -> ExitCode {
     match run() {
@@ -58,10 +127,41 @@ fn main() -> ExitCode {
     }
 }
 
+/// How a screen opened from the menu ended.
+enum Flow {
+    /// Back to the menu.
+    Back,
+    /// Leave pureko, nothing done.
+    Quit,
+    /// Something was cleaned (or the run was non-interactive): done.
+    Finished,
+}
+
+struct Env {
+    cli: Cli,
+    home: PathBuf,
+    user_dir: Option<PathBuf>,
+    ctx: Arc<scan::Ctx>,
+    interactive: bool,
+}
+
+/// The home folder every rule is measured from, checked first: pureko runs as you, never as
+/// root (it asks for a password itself, only for root-owned crash reports), and HOME must be a
+/// real folder you own, so a doctored HOME can't widen what may be deleted.
+fn home() -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = clean::uid().context("can't tell which user this is")?;
+    anyhow::ensure!(uid != 0, "pureko doesn't run as root: run it as yourself, it asks for a password when it needs one");
+    let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
+    anyhow::ensure!(home.is_absolute() && home != Path::new("/"), "HOME must be your home folder, not {}", home.display());
+    let meta = std::fs::metadata(&home).with_context(|| format!("can't open HOME ({})", home.display()))?;
+    anyhow::ensure!(meta.is_dir() && meta.uid() == uid, "HOME ({}) is not a folder you own", home.display());
+    Ok(home)
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    let categories = if cli.only.is_empty() { Category::ALL.to_vec() } else { cli.only.clone() };
+    let home = home()?;
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
     let user_dir = scan::user_dir();
     let ctx = Arc::new(scan::Ctx {
@@ -71,20 +171,112 @@ fn run() -> Result<()> {
         user_dir: user_dir.clone(),
         procs: scan::processes(),
     });
-    let found = scan::start(ctx, &categories);
-
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let chosen: Vec<Item> = if interactive && !cli.yes && !cli.dry_run {
-        match ui::choose(&found, &categories, size::free_space(&home))? {
-            Some(chosen) => chosen,
-            None => {
-                println!("Cancelled, nothing deleted.");
-                return Ok(());
+    let env = Env { cli, home, user_dir, ctx, interactive };
+    let screens = env.interactive && !env.cli.yes && !env.cli.dry_run;
+
+    let flow = match &env.cli.cmd {
+        Some(Cmd::Dev) => env.clean(&env.categories(&DEV), None, false)?,
+        Some(Cmd::Junk) => env.clean(&env.categories(&JUNK), None, false)?,
+        Some(Cmd::Uninstall) => {
+            env.need_screen(screens)?;
+            env.uninstall(false)?
+        }
+        Some(Cmd::Diy { dir }) => {
+            env.need_screen(screens)?;
+            let start = dir.clone().unwrap_or_else(|| env.home.clone());
+            let start = start.canonicalize().with_context(|| format!("can't open {}", start.display()))?;
+            env.diy(&start, false)?
+        }
+        Some(Cmd::Trace { query, json }) => {
+            let who = trace::resolve(query, &env.home)?;
+            let traces = trace::all(&who, &env.home, env.ctx.procs.as_deref());
+            if *json {
+                trace::print_json(query, &who, &traces)
+            } else {
+                trace::print(query, &who, &traces, &env.home)
+            }
+            return Ok(());
+        }
+        Some(Cmd::Trash { targets, risky }) => return env.remove(targets, ui::Fate::Trash, *risky),
+        Some(Cmd::Delete { targets, risky }) => return env.remove(targets, ui::Fate::Delete, *risky),
+        None if screens && env.cli.only.is_empty() => return env.menu(),
+        None => env.clean(&env.categories(&Category::ALL), None, false)?,
+    };
+    if !matches!(flow, Flow::Finished) {
+        println!("Nothing deleted.");
+    }
+    Ok(())
+}
+
+impl Env {
+    /// `-o` narrows a screen's categories; it never adds ones from another screen.
+    fn categories(&self, of: &[Category]) -> Vec<Category> {
+        if self.cli.only.is_empty() { of.to_vec() } else { of.iter().copied().filter(|c| self.cli.only.contains(c)).collect() }
+    }
+
+    fn need_screen(&self, screens: bool) -> Result<()> {
+        anyhow::ensure!(screens, "this one is picked by hand: run it in a terminal, without -y or -n");
+        Ok(())
+    }
+
+    fn guard(&self) -> guard::Guard {
+        guard::Guard::new(&self.home, self.user_dir.as_deref())
+    }
+
+    fn free(&self) -> Option<u64> {
+        size::free_space(&self.home)
+    }
+
+    /// The first screen. Both scans start right away, so their sizes are there when you look.
+    fn menu(&self) -> Result<()> {
+        let mut dev = Stream::start(Arc::clone(&self.ctx), &DEV);
+        let mut junk = Stream::start(Arc::clone(&self.ctx), &JUNK);
+        let mut cursor = 0;
+        loop {
+            let mode = match menu::pick(&mut dev, &mut junk, self.free(), &mut cursor)? {
+                Exit::Done(mode) => mode,
+                Exit::Back | Exit::Quit => break,
+            };
+            let flow = match mode {
+                Mode::Dev => self.clean(&DEV, Some(&mut dev), true)?,
+                Mode::Junk => self.clean(&JUNK, Some(&mut junk), true)?,
+                Mode::Uninstall => self.uninstall(true)?,
+                Mode::Diy => self.diy(&self.home, true)?,
+            };
+            match flow {
+                Flow::Back => {}
+                Flow::Quit => break,
+                Flow::Finished => return Ok(()),
             }
         }
-    } else {
+        println!("Nothing deleted. 🐟");
+        Ok(())
+    }
+
+    /// The scan-and-clean screen; without a terminal (or with -y / -n), a printed preview.
+    fn clean(&self, categories: &[Category], stream: Option<&mut Stream>, back: bool) -> Result<Flow> {
+        let mut own;
+        let stream = match stream {
+            Some(s) => s,
+            None => {
+                own = Stream::start(Arc::clone(&self.ctx), categories);
+                &mut own
+            }
+        };
+        if self.interactive && !self.cli.yes && !self.cli.dry_run {
+            return match ui::choose(stream, categories, self.free(), self.home.clone(), back)? {
+                Exit::Done(choice) => {
+                    self.execute(choice.clean, &choice.waiting)?;
+                    Ok(Flow::Finished)
+                }
+                Exit::Back => Ok(Flow::Back),
+                Exit::Quit => Ok(Flow::Quit),
+            };
+        }
+
         status_line("scanning…");
-        let mut items = scan::collect(&found);
+        let mut items = stream.collect();
         // Without a terminal sudo can't ask for a password, so these would only fail.
         for item in items.iter_mut().filter(|i| matches!(i.action, Action::AdminEmpty)) {
             item.blocked.get_or_insert_with(|| "needs sudo: run pureko in a terminal".to_string());
@@ -92,68 +284,138 @@ fn run() -> Result<()> {
         clear_line();
         if items.is_empty() {
             println!("Nothing to clean. 🐟");
-            return Ok(());
+            return Ok(Flow::Finished);
         }
         print_blocked(&items);
         print_preview(&items);
-        if !cli.yes {
-            if !cli.dry_run {
+        if !self.cli.yes {
+            if !self.cli.dry_run {
                 println!("\nNot a terminal: preview only. Run `pureko --yes` to clean everything above.");
             }
+            return Ok(Flow::Finished);
+        }
+        let (clean, rest): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| i.blocked.is_none() && i.category.preselect());
+        let waiting: Vec<Item> = rest.into_iter().filter(|i| i.blocked.is_some()).collect();
+        self.execute(clean, &waiting)?;
+        Ok(Flow::Finished)
+    }
+
+    fn uninstall(&self, back: bool) -> Result<Flow> {
+        match uninstall::choose(&self.home, scan::processes(), self.free(), back)? {
+            Exit::Done(items) => self.execute(items, &[]).map(|()| Flow::Finished),
+            Exit::Back => Ok(Flow::Back),
+            Exit::Quit => Ok(Flow::Quit),
+        }
+    }
+
+    fn diy(&self, start: &Path, back: bool) -> Result<Flow> {
+        let guard = self.guard();
+        match diy::choose(start, &self.home, &guard, self.free(), back)? {
+            Exit::Done(items) => self.execute(items, &[]).map(|()| Flow::Finished),
+            Exit::Back => Ok(Flow::Back),
+            Exit::Quit => Ok(Flow::Quit),
+        }
+    }
+
+    /// `trash` / `delete`: the plan first; it runs with --yes, or after a yes at the prompt.
+    fn remove(&self, targets: &[String], fate: ui::Fate, risky: bool) -> Result<()> {
+        let guard = self.guard();
+        let items = match trace::plan(targets, fate, risky, &guard, &self.home, self.ctx.procs.as_deref()) {
+            Ok(items) => items,
+            Err(refused) => {
+                for why in &refused {
+                    eprintln!("  ✗ {why}");
+                }
+                anyhow::bail!("nothing deleted: {} of {} targets refused", refused.len(), targets.len());
+            }
+        };
+        let verb = match fate {
+            ui::Fate::Trash => "Move to the Trash",
+            ui::Fate::Delete => "Delete for good",
+        };
+        let bytes: u64 = items.iter().map(|i| i.bytes).sum();
+        println!("{verb}: {} {}, {}", items.len(), ui::plural(items.len(), "item"), human(bytes));
+        for item in &items {
+            println!("  {:>10}  {}", if matches!(item.action, Action::Forget(_)) { "–".to_string() } else { item.size() }, item.label);
+        }
+        if self.cli.dry_run {
             return Ok(());
         }
-        items.into_iter().filter(|i| i.blocked.is_none() && i.category.preselect()).collect()
-    };
-
-    if chosen.is_empty() {
-        println!("Nothing selected.");
-        return Ok(());
-    }
-    let before = size::free_space(&home);
-    let guard = guard::Guard::new(&home, user_dir.as_deref());
-    let count = chosen.len();
-    let jobs = cli.jobs.map_or_else(|| std::thread::available_parallelism().map_or(4, usize::from), usize::from);
-    let state = Mutex::new(Live { done: 0, running: Vec::new(), asked_sudo: false });
-    let failures = clean::run(&chosen, &guard, jobs, |p| {
-        let Ok(mut s) = state.lock() else { return };
-        match p {
-            clean::Progress::Start(item) => {
-                if matches!(item.action, Action::AdminEmpty) && !s.asked_sudo {
-                    s.asked_sudo = true;
-                    clear_line();
-                    eprintln!("System crash reports belong to root: sudo may ask for your password.");
-                }
-                s.running.push(item.label.clone());
+        if !self.cli.yes {
+            if !self.interactive {
+                println!("\nPreview only: add --yes to go ahead.");
+                return Ok(());
             }
-            clean::Progress::Done(item, error) => {
-                s.done += 1;
-                s.running.retain(|l| *l != item.label);
-                clear_line();
-                match error {
-                    None => println!("  ✓ {:>10}  {}", item.size(), item.label),
-                    Some(e) => println!("  ✗ {:>10}  {}: {e}", item.size(), item.label),
-                }
+            print!("\n{verb}? [y/N] ");
+            std::io::stdout().flush()?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                println!("Nothing deleted.");
+                return Ok(());
             }
         }
-        let running = s.running.join(", ");
-        status_line(&format!("[{}/{count}] {} running: {running}", s.done, s.running.len()));
-    });
-    clear_line();
+        self.execute(items, &[])
+    }
 
-    let done = count - failures;
-    match (before, size::free_space(&home)) {
-        (Some(b), Some(a)) => println!(
-            "Cleaned {done}/{count} items. Free space {} → {} (+{}).",
-            human(b),
-            human(a),
-            human(a.saturating_sub(b))
-        ),
-        _ => println!("Cleaned {done}/{count} items."),
+    /// Runs the chosen items in parallel, one line each, then the summary.
+    fn execute(&self, chosen: Vec<Item>, waiting: &[Item]) -> Result<()> {
+        if chosen.is_empty() {
+            println!("Nothing selected, nothing deleted.");
+            print_waiting(waiting);
+            return Ok(());
+        }
+        let before = self.free();
+        let guard = self.guard();
+        let count = chosen.len();
+        let jobs = self.cli.jobs.map_or_else(|| std::thread::available_parallelism().map_or(4, usize::from), usize::from);
+        let state = Mutex::new(Live { done: 0, running: Vec::new(), asked_sudo: false });
+        let history = history::History::open(&self.home, self.interactive);
+        let failures = clean::run(&chosen, &guard, &history, jobs, |p| {
+            let Ok(mut s) = state.lock() else { return };
+            match p {
+                clean::Progress::Start(item) => {
+                    if matches!(item.action, Action::AdminEmpty) && !s.asked_sudo {
+                        s.asked_sudo = true;
+                        clear_line();
+                        eprintln!("System crash reports belong to root: sudo may ask for your password.");
+                    }
+                    s.running.push(item.label.clone());
+                }
+                clean::Progress::Done(item, error) => {
+                    s.done += 1;
+                    s.running.retain(|l| *l != item.label);
+                    clear_line();
+                    match error {
+                        None => println!("  ✓ {:>10}  {}", item.size(), item.label),
+                        Some(e) => println!("  ✗ {:>10}  {}: {e}", item.size(), item.label),
+                    }
+                }
+            }
+            let running = s.running.join(", ");
+            status_line(&format!("[{}/{count}] {} running: {running}", s.done, s.running.len()));
+        });
+        clear_line();
+
+        let done = count - failures;
+        if chosen.iter().all(|i| matches!(i.action, Action::Trash)) {
+            let bytes: u64 = chosen.iter().map(|i| i.bytes).sum();
+            println!("Moved {done}/{count} items ({}) to the Trash.", human(bytes));
+            println!("They still take space until you empty the Trash: `pureko junk` does it, or put them back from Finder.");
+        } else {
+            match (before, self.free()) {
+                (Some(b), Some(a)) => {
+                    println!("Cleaned {done}/{count} items. Free space {} → {} (+{}).", human(b), human(a), human(a.saturating_sub(b)))
+                }
+                _ => println!("Cleaned {done}/{count} items."),
+            }
+        }
+        print_waiting(waiting);
+        if failures > 0 {
+            anyhow::bail!("{failures} items failed");
+        }
+        Ok(())
     }
-    if failures > 0 {
-        anyhow::bail!("{failures} items failed");
-    }
-    Ok(())
 }
 
 /// What the progress line shows while cleaning.
@@ -172,8 +434,7 @@ fn print_preview(items: &[Item]) {
         }
         println!("{item}");
     }
-    let total: u64 =
-        items.iter().filter(|i| i.blocked.is_none() && i.category.preselect()).map(|i| i.bytes).sum();
+    let total: u64 = items.iter().filter(|i| i.blocked.is_none() && i.category.preselect()).map(|i| i.bytes).sum();
     println!("\nTotal: up to {} (installers are listed, but only cleaned when picked)", human(total));
 }
 
@@ -186,6 +447,25 @@ fn print_blocked(items: &[Item]) {
     for item in blocked {
         println!("  {:>10}  {} ({})", item.size(), item.label, item.blocked.as_deref().unwrap_or(""));
     }
+}
+
+/// After cleaning: what was found but couldn't go, and what to do so it goes next time.
+/// Each item's `blocked` says why, e.g. "quit Helium first" or "npm is broken: reinstall it".
+fn print_waiting(waiting: &[Item]) {
+    if waiting.is_empty() {
+        return;
+    }
+    // Grouped by reason: each line is one thing to do ("quit Helium first"), with what it frees.
+    let mut by_reason: BTreeMap<&str, u64> = BTreeMap::new();
+    for item in waiting {
+        *by_reason.entry(item.blocked.as_deref().unwrap_or("not ready")).or_default() += item.bytes;
+    }
+    let total: u64 = by_reason.values().sum();
+    println!("\nUp to {} more can go next time:", human(total));
+    for (reason, bytes) in &by_reason {
+        println!("  {:>10}  {reason}", human(*bytes));
+    }
+    println!("Then run pureko again.");
 }
 
 /// Erases the progress line (on a terminal; elsewhere there is none).

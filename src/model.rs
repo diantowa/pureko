@@ -19,33 +19,83 @@ pub enum Category {
     Trash,
     /// Disk images and installer packages in ~/Downloads.
     Installers,
+    /// An app and its leftovers (uninstall). Not a scan category.
+    #[value(skip)]
+    Apps,
+    /// Picked by hand (do it yourself). Not a scan category.
+    #[value(skip)]
+    Picked,
 }
 
 impl Category {
-    pub const ALL: [Self; 7] =
-        [Self::Dev, Self::Cache, Self::App, Self::System, Self::Browser, Self::Trash, Self::Installers];
+    pub const ALL: [Self; 7] = [Self::Dev, Self::Cache, Self::App, Self::System, Self::Browser, Self::Trash, Self::Installers];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Dev => "Dev junk",
-            Self::Cache => "Package caches",
-            Self::App => "App caches & logs",
-            Self::System => "System junk",
-            Self::Browser => "Browser signing clones",
+            Self::Dev => "Old build files",
+            Self::Cache => "Download caches",
+            Self::App => "App caches",
+            Self::System => "System leftovers",
+            Self::Browser => "Browser update leftovers",
             Self::Trash => "Trash",
-            Self::Installers => "Installers",
+            Self::Installers => "Old installers",
+            Self::Apps => "Apps",
+            Self::Picked => "Your picks",
         }
     }
 
+    /// One short line next to the title.
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Dev => "rebuilt on next build/install",
-            Self::Cache => "re-downloaded when needed",
-            Self::App => "close those apps first",
-            Self::System => "temp files, Xcode, crash reports",
-            Self::Browser => "left behind by browser updates",
-            Self::Trash => "already thrown away",
-            Self::Installers => "your downloads, not selected",
+            Self::Dev => "from projects you left alone",
+            Self::Cache => "your dev tools fetch them again",
+            Self::App => "apps rebuild them",
+            Self::System => "temp files, crash reports",
+            Self::Browser => "old browser copies",
+            Self::Trash => "files you deleted",
+            Self::Installers => "you pick these",
+            Self::Apps => "with what they leave behind",
+            Self::Picked => "marked by you",
+        }
+    }
+
+    /// Plain words for someone who never heard of `node_modules`: what it is, is it safe,
+    /// what happens after.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Dev => {
+                "Folders that coding tools generate while building a project (target, node_modules, .next, ...). \
+                 Only projects nobody touched for 14 days or more (--min-idle). Your code is never touched: \
+                 the next build or install simply makes them again."
+            }
+            Self::Cache => {
+                "Copies of libraries that package managers (npm, bun, pnpm, cargo, go, pip, Homebrew, ...) keep \
+                 after downloading them. Safe: they are downloaded again the next time a project needs them."
+            }
+            Self::App => {
+                "Temporary data apps keep to start faster: caches and logs in your Library, plus the cache \
+                 folders of editors like VS Code or Cursor. Apps rebuild them. Quit an app before cleaning it \
+                 for the best result."
+            }
+            Self::System => {
+                "Temporary files older than a day, Xcode build data, and crash reports macOS keeps about apps \
+                 that crashed. Crash reports belong to the system, so macOS asks for your password once."
+            }
+            Self::Browser => {
+                "Chrome-style browsers (Chrome, Brave, Edge, Helium, ...) copy themselves after every update \
+                 and often forget to delete the old copies; they can add up to many GB. They can only be \
+                 removed while that browser is closed."
+            }
+            Self::Trash => {
+                "Files you already moved to the Trash. Emptying it deletes them for good. Without Full Disk \
+                 Access pureko can't see the size: System Settings → Privacy & Security → Full Disk Access → \
+                 add your terminal app."
+            }
+            Self::Installers => {
+                ".dmg, .pkg and .iso files in Downloads. Once an app is installed its installer is no longer \
+                 needed, but these are your files: pureko never selects them for you."
+            }
+            Self::Apps | Self::Picked => "",
         }
     }
 
@@ -63,6 +113,12 @@ pub enum Action {
     Empty,
     /// Like `Empty`, through `sudo`: the folder belongs to root.
     AdminEmpty,
+    /// Picked by hand: move to the Trash, so it can still be put back.
+    Trash,
+    /// Picked by hand: delete for good. Checked against the wider hand-pick rules.
+    RemovePicked,
+    /// Forget the privacy permissions macOS keeps for this bundle id (`tccutil reset All`).
+    Forget(String),
     /// Let the owning tool clean its own cache (it knows its locks and read-only files).
     Run { program: &'static str, args: &'static [&'static str] },
 }
@@ -86,7 +142,17 @@ pub struct Item {
 
 impl Item {
     pub fn new(category: Category, label: impl Into<String>, path: PathBuf, action: Action) -> Self {
-        Self { category, label: label.into(), detail: String::new(), path, bytes: 0, approx: false, unknown_size: false, action, blocked: None }
+        Self {
+            category,
+            label: label.into(),
+            detail: String::new(),
+            path,
+            bytes: 0,
+            approx: false,
+            unknown_size: false,
+            action,
+            blocked: None,
+        }
     }
 
     pub fn size(&self) -> String {
@@ -130,8 +196,32 @@ pub fn human(bytes: u64) -> String {
 
 /// `/Users/yu/Spaces/x` → `~/Spaces/x`, for display only.
 pub fn tilde(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
+    printable(&match path.strip_prefix(home) {
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
+    })
+}
+
+/// A file name is anyone's to choose, escape codes included: printed raw, one could recolour the
+/// screen, move the cursor or fake a line of pureko's own output. Control characters become `?`.
+pub fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{human, printable, tilde};
+    use std::path::Path;
+
+    #[test]
+    fn display_is_inert() {
+        assert_eq!(printable("a\u{1b}[31mb\nc\u{9b}d"), "a?[31mb?c?d");
+        assert_eq!(tilde(Path::new("/Users/me/x\ty"), Path::new("/Users/me")), "~/x?y");
+    }
+
+    #[test]
+    fn sizes_read_like_finder() {
+        assert_eq!(human(999), "999 B");
+        assert_eq!(human(1_500_000), "1.5 MB");
     }
 }

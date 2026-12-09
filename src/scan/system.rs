@@ -21,10 +21,8 @@ const XCODE: &[(&str, &str)] = &[
 ];
 
 /// Root-owned, emptied through `sudo`.
-const ADMIN: &[(&str, &str)] = &[
-    ("System crash reports", "/Library/Logs/CrashReporter"),
-    ("System diagnostic reports", "/Library/Logs/DiagnosticReports"),
-];
+const ADMIN: &[(&str, &str)] =
+    &[("System crash reports", "/Library/Logs/CrashReporter"), ("System diagnostic reports", "/Library/Logs/DiagnosticReports")];
 
 const INSTALLER_EXTS: &[&str] = &["dmg", "pkg", "iso", "xip"];
 
@@ -53,7 +51,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     for (label, abs) in ADMIN {
         let path = PathBuf::from(abs);
         if is_real_dir(&path) {
-            items.push(Item::new(Category::System, *label, path, Action::AdminEmpty).with_detail("admin password"));
+            items.push(Item::new(Category::System, *label, path, Action::AdminEmpty).with_detail("asks for your password"));
         }
     }
     items
@@ -69,7 +67,7 @@ pub fn trash(ctx: &Ctx) -> Vec<Item> {
         // No Full Disk Access: the Trash can't be read, but Finder can still empty it.
         Err(_) => {
             let finder = Action::Run { program: "/usr/bin/osascript", args: &["-e", "tell application \"Finder\" to empty trash"] };
-            let mut item = Item::new(Category::Trash, "Trash", path, finder).with_detail("size hidden (no Full Disk Access)");
+            let mut item = Item::new(Category::Trash, "Trash", path, finder).with_detail("size unknown: no Full Disk Access");
             item.unknown_size = true;
             vec![item]
         }

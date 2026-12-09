@@ -1,0 +1,52 @@
+# Push a tag like v0.2.0: builds one universal binary (Apple silicon and Intel), signs its
+# provenance (anyone can check it with `gh attestation verify`), and publishes the release
+# with its notes from CHANGELOG.md. crates.io stays a manual `cargo publish`.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+      - run: cargo test --locked
+      - name: Build
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/pureko target/aarch64-apple-darwin/release/pureko target/x86_64-apple-darwin/release/pureko
+          cp README.md LICENSE dist/
+          tar -czf "pureko-$GITHUB_REF_NAME-macos.tar.gz" -C dist .
+          shasum -a 256 "pureko-$GITHUB_REF_NAME-macos.tar.gz" > "pureko-$GITHUB_REF_NAME-macos.tar.gz.sha256"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: pureko-${{ github.ref_name }}-macos.tar.gz
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$0 ~ "^## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --title "pureko $GITHUB_REF_NAME" --notes-file notes.md \
+            "pureko-$GITHUB_REF_NAME-macos.tar.gz" "pureko-$GITHUB_REF_NAME-macos.tar.gz.sha256"

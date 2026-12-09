@@ -1,0 +1,362 @@
+//! Uninstall: pick apps; each goes with what it left in ~/Library, found by its bundle id
+//! (`com.mitchellh.ghostty`), the name macOS files an app's data under.
+
+use crate::model::{Action, Category, Item, human, tilde};
+use crate::size::disk_usage;
+use crate::ui::{Exit, Fate, TICK, draw_fate, fate_key, header, plural, spinner};
+use anyhow::Result;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::{DefaultTerminal, Frame};
+use rayon::prelude::*;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+struct App {
+    name: String,
+    path: PathBuf,
+    bundle_id: String,
+    bytes: u64,
+    leftovers: Vec<(PathBuf, u64)>,
+    /// Open right now: removing it would pull it from under a running process.
+    running: bool,
+}
+
+impl App {
+    fn total(&self) -> u64 {
+        self.bytes + self.leftovers.iter().map(|(_, b)| b).sum::<u64>()
+    }
+}
+
+enum Found {
+    App(Box<App>),
+    Done,
+}
+
+/// Folders of ~/Library where an app keeps things under its bundle id: (folder, suffix).
+const BY_ID: [(&str, &str); 11] = [
+    ("Application Support", ""),
+    ("Caches", ""),
+    ("Containers", ""),
+    ("Application Scripts", ""),
+    ("HTTPStorages", ""),
+    ("HTTPStorages", ".binarycookies"),
+    ("WebKit", ""),
+    ("Logs", ""),
+    ("Preferences", ".plist"),
+    ("Saved Application State", ".savedState"),
+    ("LaunchAgents", ".plist"),
+];
+
+/// Folders where apps that predate bundle ids use their plain name ("Application Support/Code").
+const BY_NAME: [&str; 3] = ["Application Support", "Caches", "Logs"];
+
+/// Does this ~/Library/Group Containers folder belong to the app being removed, and to it alone?
+/// Group containers are shared between apps of one vendor: `UBF8T346G9.Office` holds data for
+/// Word, Excel and PowerPoint at once, so removing it with Word would break Excel.
+pub fn owns_group_container(dir: &str, bundle_id: &str) -> bool {
+    // TODO(human): decide which group container names count as this app's own.
+    let _ = (dir, bundle_id);
+    false
+}
+
+fn leftovers(home: &Path, bundle_id: &str, name: &str) -> Vec<PathBuf> {
+    let lib = home.join("Library");
+    let mut paths: Vec<PathBuf> = BY_ID.iter().map(|(dir, suffix)| lib.join(dir).join(format!("{bundle_id}{suffix}"))).collect();
+    paths.extend(BY_NAME.iter().map(|dir| lib.join(dir).join(name)));
+    if let Ok(entries) = fs::read_dir(lib.join("Group Containers")) {
+        paths.extend(entries.flatten().filter(|e| owns_group_container(&e.file_name().to_string_lossy(), bundle_id)).map(|e| e.path()));
+    }
+    // Real files only: a symlink here would point the delete somewhere else.
+    paths.retain(|p| fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink()));
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+pub fn bundle_id(app: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()
+        .ok()?;
+    let id = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !id.is_empty()).then_some(id)
+}
+
+/// Apps in /Applications and ~/Applications, Apple's own left out (macOS needs them).
+fn start(home: PathBuf, procs: Option<Vec<String>>) -> Receiver<Found> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bundles = Vec::new();
+        for dir in [PathBuf::from("/Applications"), home.join("Applications")] {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            bundles.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+                p.extension().is_some_and(|e| e == "app")
+                    && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            }));
+        }
+        bundles.into_par_iter().for_each_with(tx.clone(), |tx, path| {
+            let Some(id) = bundle_id(&path) else { return };
+            if id.starts_with("com.apple.") {
+                return;
+            }
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let inside = format!("{}/", path.display());
+            let running = procs.as_ref().is_some_and(|p| p.iter().any(|c| c.starts_with(&inside)));
+            let leftovers = leftovers(&home, &id, &name)
+                .into_iter()
+                .map(|p| {
+                    let bytes = disk_usage(&p);
+                    (p, bytes)
+                })
+                .collect();
+            let app = App { bytes: disk_usage(&path), name, path, bundle_id: id, leftovers, running };
+            let _ = tx.send(Found::App(Box::new(app)));
+        });
+        let _ = tx.send(Found::Done);
+    });
+    rx
+}
+
+struct Screen {
+    apps: Vec<App>,
+    picked: Vec<bool>,
+    cursor: usize,
+    scanning: bool,
+    /// Moved by hand: from then on the cursor follows its app as bigger ones arrive above it.
+    moved: bool,
+    reviewing: bool,
+    flash: Option<&'static str>,
+    tick: usize,
+    free: Option<u64>,
+    home: PathBuf,
+    back: bool,
+}
+
+impl Screen {
+    fn insert(&mut self, app: App) {
+        let at = self.apps.partition_point(|a| a.total() >= app.total());
+        if self.moved && at <= self.cursor && !self.apps.is_empty() {
+            self.cursor += 1;
+        }
+        self.apps.insert(at, app);
+        self.picked.insert(at, false);
+    }
+
+    fn selection(&self) -> (usize, u64) {
+        self.apps.iter().zip(&self.picked).filter(|(_, on)| **on).fold((0, 0), |(n, b), (a, _)| (n + 1, b + a.total()))
+    }
+
+    fn toggle(&mut self) {
+        let Some(app) = self.apps.get(self.cursor) else { return };
+        if app.running {
+            self.flash = Some("it is open right now: quit it first, then come back");
+        } else if let Some(p) = self.picked.get_mut(self.cursor) {
+            *p = !*p;
+            self.cursor = (self.cursor + 1).min(self.apps.len().saturating_sub(1));
+        }
+    }
+}
+
+/// `Exit::Done` carries what to delete, already set to the Trash or to delete for good.
+pub fn choose(home: &Path, procs: Option<Vec<String>>, free: Option<u64>, back: bool) -> Result<Exit<Vec<Item>>> {
+    let rx = start(home.to_path_buf(), procs);
+    let mut s = Screen {
+        apps: Vec::new(),
+        picked: Vec::new(),
+        cursor: 0,
+        scanning: true,
+        moved: false,
+        reviewing: false,
+        flash: None,
+        tick: 0,
+        free,
+        home: home.to_path_buf(),
+        back,
+    };
+    let mut terminal = ratatui::init();
+    let result = event_loop(&mut terminal, &mut s, &rx);
+    ratatui::restore();
+    let fate = match result? {
+        Exit::Done(fate) => fate,
+        Exit::Back => return Ok(Exit::Back),
+        Exit::Quit => return Ok(Exit::Quit),
+    };
+    let action = match fate {
+        Fate::Trash => Action::Trash,
+        Fate::Delete => Action::RemovePicked,
+    };
+    // Two copies of one app share its Library folders: those go only when every copy does.
+    let kept: Vec<String> = s.apps.iter().zip(&s.picked).filter(|(_, on)| !**on).map(|(a, _)| a.bundle_id.clone()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for (mut app, _) in s.apps.into_iter().zip(s.picked).filter(|(_, on)| *on) {
+        if kept.contains(&app.bundle_id) {
+            app.leftovers.clear();
+        }
+        app.leftovers.retain(|(path, _)| seen.insert(path.clone()));
+        let mut bundle = Item::new(Category::Apps, format!("{}.app", app.name), app.path, action.clone());
+        bundle.bytes = app.bytes;
+        items.push(bundle);
+        for (path, bytes) in app.leftovers {
+            let kind = path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut item = Item::new(Category::Apps, format!("{} · {kind}", app.name), path, action.clone());
+            item.bytes = bytes;
+            items.push(item);
+        }
+    }
+    Ok(Exit::Done(items))
+}
+
+fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen, rx: &Receiver<Found>) -> Result<Exit<Fate>> {
+    loop {
+        while let Ok(found) = rx.try_recv() {
+            match found {
+                Found::App(app) => s.insert(*app),
+                Found::Done => s.scanning = false,
+            }
+        }
+        terminal.draw(|f| draw(f, s))?;
+        let wait = if s.scanning { TICK } else { Duration::from_secs(3600) };
+        if !event::poll(wait)? {
+            s.tick = s.tick.wrapping_add(1);
+            continue;
+        }
+        let Event::Key(key) = event::read()? else { continue };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Ok(Exit::Quit);
+        }
+        if s.reviewing {
+            match fate_key(key.code) {
+                Some(Some(fate)) => return Ok(Exit::Done(fate)),
+                Some(None) => s.reviewing = false,
+                None => {}
+            }
+            continue;
+        }
+        s.flash = None;
+        let last = s.apps.len().saturating_sub(1);
+        s.moved |=
+            matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j' | 'g' | 'G' | ' ') | KeyCode::Home | KeyCode::End);
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => return Ok(Exit::Back),
+            KeyCode::Up | KeyCode::Char('k') => s.cursor = s.cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => s.cursor = (s.cursor + 1).min(last),
+            KeyCode::Home | KeyCode::Char('g') => s.cursor = 0,
+            KeyCode::End | KeyCode::Char('G') => s.cursor = last,
+            KeyCode::Char(' ') => s.toggle(),
+            KeyCode::Enter if s.selection().0 == 0 => s.flash = Some("nothing selected: press space on an app first"),
+            KeyCode::Enter => s.reviewing = true,
+            _ => {}
+        }
+    }
+}
+
+fn draw(f: &mut Frame, s: &Screen) {
+    let [head, body, info, foot] =
+        Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(7), Constraint::Length(3)]).areas(f.area());
+    let progress = if s.scanning {
+        format!("  ·  {} looking at your apps", spinner(s.tick)).cyan()
+    } else {
+        format!("  ·  Uninstall · {} {}", s.apps.len(), plural(s.apps.len(), "app")).dark_gray()
+    };
+    f.render_widget(header(s.free, progress), head);
+
+    let rows: Vec<Row> = s
+        .apps
+        .iter()
+        .zip(&s.picked)
+        .map(|(app, on)| {
+            let (mark, note, style) = match (app.running, on) {
+                (true, _) => ("–".dark_gray(), "open: quit it first".yellow(), Style::new().add_modifier(Modifier::DIM)),
+                (false, true) => ("●".green(), leftover_note(app).dark_gray(), Style::new()),
+                (false, false) => ("○".dark_gray(), leftover_note(app).dark_gray(), Style::new()),
+            };
+            let twin = s.apps.iter().filter(|a| a.name == app.name).count() > 1;
+            let place = if twin { format!("  {}", tilde(app.path.parent().unwrap_or(&app.path), &s.home)).dark_gray() } else { "".into() };
+            Row::new(vec![
+                Cell::from(Line::from(vec![mark, format!(" {}", app.name).into(), place])),
+                Cell::from(note),
+                Cell::from(Line::from(human(app.total())).right_aligned()),
+            ])
+            .style(style)
+        })
+        .collect();
+    let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(26), Constraint::Length(10)])
+        .column_spacing(2)
+        .row_highlight_style(Style::new().bg(Color::DarkGray))
+        .highlight_symbol("› ");
+    let mut state = TableState::default().with_selected(Some(s.cursor));
+    f.render_stateful_widget(table, body, &mut state);
+
+    let block = Block::new().borders(Borders::TOP).border_style(Style::new().dark_gray());
+    if let Some(app) = s.apps.get(s.cursor) {
+        let mut lines =
+            vec![Line::from(vec!["App:   ".dark_gray(), tilde(&app.path, &s.home).into(), format!("  {}", human(app.bytes)).dark_gray()])];
+        if app.running {
+            lines.push(Line::from("It is open right now. Quit it, then come back to remove it.").yellow());
+        }
+        if app.leftovers.is_empty() {
+            lines.push(Line::from("Leaves nothing behind in your Library.").dark_gray());
+        }
+        for (path, bytes) in app.leftovers.iter().take(4) {
+            lines.push(Line::from(vec!["Also:  ".dark_gray(), tilde(path, &s.home).into(), format!("  {}", human(*bytes)).dark_gray()]));
+        }
+        if app.leftovers.len() > 4 {
+            lines.push(Line::from(format!("       and {} more", app.leftovers.len() - 4)).dark_gray());
+        }
+        let block = block.title(Line::from(format!(" {} · {} ", app.name, app.bundle_id)).bold());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), info);
+    } else {
+        f.render_widget(block, info);
+    }
+
+    let (count, bytes) = s.selection();
+    let status = match (s.flash, count) {
+        (Some(msg), _) => Line::from(format!(" {msg}")).yellow(),
+        (None, 0) => Line::from(" Select apps with space, then press enter. Nothing goes before you choose how.").dark_gray(),
+        (None, _) => Line::from(vec![format!(" {count} {} selected", plural(count, "app")).bold(), format!(" · {}", human(bytes)).into()]),
+    };
+    let keys = Line::from(vec![
+        " space".bold(),
+        " select · ".dark_gray(),
+        "enter".bold(),
+        " remove · ".dark_gray(),
+        "q".bold(),
+        if s.back { " back".dark_gray() } else { " quit".dark_gray() },
+    ]);
+    f.render_widget(Paragraph::new(vec![Line::default(), status, keys]), foot);
+
+    if s.reviewing {
+        let picked: Vec<&App> = s.apps.iter().zip(&s.picked).filter(|(_, on)| **on).map(|(a, _)| a).collect();
+        let list = picked
+            .iter()
+            .take(12)
+            .map(|a| {
+                Line::from(vec![
+                    format!("  {:>10}  ", human(a.total())).dark_gray(),
+                    a.name.clone().bold(),
+                    format!("  {}", leftover_note(a)).dark_gray(),
+                ])
+            })
+            .collect();
+        draw_fate(f, &format!("Remove {} {}", picked.len(), plural(picked.len(), "app")), list, &human(bytes), 0);
+    }
+}
+
+fn leftover_note(app: &App) -> String {
+    match app.leftovers.len() {
+        0 => "no leftovers".to_string(),
+        n => format!("+ {n} {} in Library", plural(n, "leftover")),
+    }
+}

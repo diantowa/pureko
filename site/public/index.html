@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pureko: free up disk space on your Mac</title>
+<meta name="description" content="A Mac disk cleaner for people who want to see what goes first. Dev junk, caches, apps and their leftovers, with one safety check on every delete.">
+<link rel="canonical" href="https://pureko.diantowa.com/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://pureko.diantowa.com/">
+<meta property="og:title" content="pureko: free up disk space on your Mac">
+<meta property="og:description" content="Dev junk, caches, apps and their leftovers. You see everything first; nothing goes until you say so.">
+<meta property="og:image" content="https://pureko.diantowa.com/og-v1.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#f0f0f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0908" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon-v1.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/questrial-400-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/outfit-500-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site-v1.css">
+<script src="/site-v1.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="mark" href="/" aria-label="pureko home">pureko <span lang="ja">プレコ</span></a>
+  <nav aria-label="Links">
+    <a class="pill" href="https://github.com/diantowa/pureko">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <h1><span class="lead">Free up your Mac,</span> and see what goes first.</h1>
+    <p class="intro">pureko is a disk cleaner for the terminal. It finds the build files of projects you left alone, the caches your tools pile up, and apps with everything they leave behind. You look at all of it first. Nothing is deleted until you say so.</p>
+
+    <div class="install">
+      <code id="install-cmd">cargo install pureko</code>
+      <button class="btn primary" type="button" data-copy="install-cmd">
+        <span class="label">Copy</span>
+      </button>
+    </div>
+    <p class="meta">macOS only. Or take the <a href="https://github.com/diantowa/pureko/releases">signed binary</a> for Apple silicon and Intel.</p>
+  </section>
+
+  <figure class="term" aria-label="pureko's first screen, with sample numbers">
+    <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<pre><b>pureko</b>  <span lang="ja">プレコ</span>  <s>·  46.0 GB free</s>
+
+ What do you want to free up?
+
+<em>› 1 <b>Dev junk</b></em>        <s>old build files from idle projects</s>  2.4 GB
+
+  2 <b>Caches</b>          <s>app, system and browser leftovers</s>   1.9 GB
+
+  3 <b>Uninstall</b>       <s>remove apps and what they leave</s>
+
+  4 <b>Do it yourself</b>  <s>mark what goes · your call</s>
+
+<s> enter open · ↑ ↓ move · 1-4 jump · q quit</s></pre>
+    <figcaption>The first screen. Sample numbers.</figcaption>
+  </figure>
+
+  <section class="section" aria-labelledby="ways">
+    <h2 id="ways">Four ways in</h2>
+    <p class="sub">Run <code>pureko</code> and pick one. Each is also a command of its own.</p>
+    <div class="cards">
+      <article class="card">
+        <h3>Dev junk</h3>
+        <p><code>target</code>, <code>node_modules</code>, <code>.next</code> and friends, only in projects nobody touched for two weeks. The next build makes them again.</p>
+        <p class="cmd"><code>pureko dev</code></p>
+      </article>
+      <article class="card">
+        <h3>Caches</h3>
+        <p>Package caches, app caches, temp files, crash reports, old browser copies, the Trash. What is safe comes selected: press enter, then y.</p>
+        <p class="cmd"><code>pureko junk</code></p>
+      </article>
+      <article class="card">
+        <h3>Uninstall</h3>
+        <p>Every app with what it keeps in your Library. Open apps wait until you quit them, and so do their files.</p>
+        <p class="cmd"><code>pureko uninstall</code></p>
+      </article>
+      <article class="card">
+        <h3>Do it yourself</h3>
+        <p>Your folders, biggest first. Mark what goes. Anything risky gets a warning that says why. At the end, choose the Trash or delete for good.</p>
+        <p class="cmd"><code>pureko diy</code></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="agents">
+    <h2 id="agents">For scripts and agents</h2>
+    <p class="sub">Ask an AI agent to remove an app properly, and it can trace everything the app keeps, show you the list, then move it to the Trash.</p>
+    <figure class="term small" aria-label="pureko trace output, with sample data">
+<pre><s>$</s> pureko trace paperboat
+<b>paperboat</b>  <s>(app.paperboat)  ·  5 found  ·  2.1 GB pureko can remove</s>
+
+    1.6 GB  app          /Applications/Paperboat.app
+  488.2 MB  app data     ~/Library/Application Support/Paperboat  <u>⚠ what you made or saved in the app (chats, projects, accounts) lives here</u>
+   38.0 MB  cache        ~/Library/Caches/app.paperboat
+   12.0 KB  settings     ~/Library/Preferences/app.paperboat.plist
+         –  permissions  tcc:app.paperboat
+
+<s>$</s> pureko trash /Applications/Paperboat.app ~/Library/Caches/app.paperboat</pre>
+    </figure>
+    <ul class="points">
+      <li><b>Finds leftovers after the app is gone</b>, inside a vendor's folder too, plus login items, crash reports and privacy permissions.</li>
+      <li><b>All or nothing.</b> If one target is refused, nothing happens, so an app is never half removed.</li>
+      <li><b>Risky data needs consent.</b> Deleting what you made in an app needs <code>--risky</code>. The Trash never does, since you can put things back.</li>
+      <li><b>An agent skill is included</b>, so agents preview first, show you the list and ask.</li>
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="safety">
+    <h2 id="safety">Hard to turn against you</h2>
+    <p class="sub">A tool that deletes files should be safe from a typo, a script, or an agent that read the wrong web page.</p>
+    <div class="cards">
+      <article class="card">
+        <h3>One check on every delete</h3>
+        <p>Inside your home folder only, no symlinks on the way, never your keys, never the folders macOS needs.</p>
+      </article>
+      <article class="card">
+        <h3>Never as root</h3>
+        <p>It refuses to run under sudo, and checks that your home folder is really yours.</p>
+      </article>
+      <article class="card">
+        <h3>A record it keeps</h3>
+        <p>Everything removed is written to a history file that pureko itself refuses to delete.</p>
+      </article>
+      <article class="card">
+        <h3>Nothing in the background</h3>
+        <p>No network, no telemetry, no daemon, no self-update. It runs when you run it.</p>
+      </article>
+    </div>
+    <p class="meta"><a href="https://github.com/diantowa/pureko/blob/main/SECURITY.md">What it defends against, and what it doesn't</a></p>
+  </section>
+
+  <section class="section end" aria-labelledby="start">
+    <h2 id="start">Start here</h2>
+    <div class="install">
+      <code id="install-cmd-2">cargo install pureko &amp;&amp; pureko</code>
+      <button class="btn primary" type="button" data-copy="install-cmd-2">
+        <span class="label">Copy</span>
+      </button>
+    </div>
+    <p class="meta">Open source, MIT. <a href="https://github.com/diantowa/pureko">Read the code on GitHub</a>.</p>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>プレコ is the pleco, the fish that eats the junk off the glass of your tank.</p>
+  <p>Made by <a href="https://diantowa.com">diantowa</a>.</p>
+</footer>
+</body>
+</html>

@@ -2,98 +2,214 @@
 
 プレコ, the pleco: the fish that eats the junk off the glass of your tank.
 
-`pureko` finds what is quietly filling a macOS dev machine and cleans it in one command:
-build artifacts of idle projects, package-manager caches, app caches, stale temp files and crash
-reports, the leftover code-signing clones Chromium browsers pile up, the Trash, and old installers.
+`pureko` frees disk space on a Mac. It finds the build output of projects you left alone, the
+caches your tools and apps pile up, old browser copies and installers, and apps together with
+everything they leave behind. You look first; nothing is deleted until you say so.
 
 ```
- pureko  プレコ  ·  46.0 GB free  ·  scanned in 1.4s
+ pureko  プレコ  ·  46.0 GB free
 
-› ▸ ● Dev junk  rebuilt on next build/install                 2 items               256.2 MB
-  ▸ ● Package caches  re-downloaded when needed               4 items, 1 blocked    344.6 MB
-  ▸ ✓ App caches & logs  close those apps first               clean
-  ▸ ● System junk  temp files, Xcode, crash reports           13 items              998.5 MB
-  ▸ ○ Browser signing clones  left behind by browser updates  10 items, 10 blocked       0 B
-  ▸ ● Trash  already thrown away                              1 item                       ?
-  ▸ ○ Installers  your downloads, not selected                5 items                 1.1 GB
+ What do you want to free up?
 
- 19 selected · 1.6 GB + Trash
-  space toggle · →/← open/close · a all/none · enter clean · q quit
+› 1 Dev junk          old build files from projects you left alone                       2.4 GB
+
+  2 Caches            app, system and browser leftovers, the Trash                 1.9 GB + Trash
+
+  3 Uninstall         remove apps and what they leave behind
+
+  4 Do it yourself    browse your folders, mark what goes · your call
+
+ Dev junk ────────────────────────────────────────────────────────────────────────────────────────
+Compiled output inside projects nobody touched for 14 days: target, node_modules, .next and friends.
+Your code stays; the next build makes these again. Safe, so it is all selected.
+
+ enter open · ↑ ↓ move · 1-4 jump · q quit
 ```
 
-The screen opens at once and fills in while the scan runs. Everything safe is already selected:
-press `enter`, then `y`.
+Website: https://pureko.diantowa.com
 
 ## Install
 
+With Rust ([rustup.rs](https://rustup.rs), 1.88 or newer), from crates.io:
+
 ```sh
 cargo install pureko
+pureko
 ```
 
-macOS only. Rust 1.88 or newer.
+The same `cargo install pureko` updates it; `cargo uninstall pureko` removes it.
 
-## Usage
+Without Rust, take the universal binary (Apple silicon and Intel) from
+[Releases](https://github.com/diantowa/pureko/releases). Check that GitHub built it from this
+source, then put it in a folder on your `PATH`:
 
 ```sh
-pureko                    # interactive: review, enter, y
-pureko --dry-run          # list what would go, delete nothing
-pureko --yes              # clean everything selected by default, no prompts
-pureko --only dev,cache   # limit to some categories
-pureko -j 8               # clean 8 items at a time (default: CPU cores)
-pureko --root ~/src       # look for projects only here (default: your home folder)
-pureko --min-idle 30      # a project counts as idle after 30 days (default 14)
+gh release download v0.2.0 --repo diantowa/pureko --pattern '*.tar.gz'
+gh attestation verify pureko-v0.2.0-macos.tar.gz --repo diantowa/pureko
+tar -xzf pureko-v0.2.0-macos.tar.gz
+mkdir -p ~/.local/bin && mv pureko ~/.local/bin/
+```
+
+The binary isn't notarized. Downloaded with `gh` or `curl` it runs as is; downloaded in a
+browser, macOS stops it until you clear the quarantine flag after verifying it:
+`xattr -d com.apple.quarantine ~/.local/bin/pureko`.
+
+macOS only.
+
+## Four ways in
+
+Run `pureko` and pick one, or name it: `pureko dev`, `pureko junk`, `pureko uninstall`, `pureko diy`.
+
+| | What you get | Risk |
+|---|---|---|
+| **Dev junk** | `target/`, `node_modules`, `.next`, `.svelte-kit` and friends, only in projects idle for 14 days (`--min-idle`) | none: the next build makes them again |
+| **Caches** | package-manager caches, app caches, temp files and crash reports, old Chromium code-signing clones, the Trash, installers in Downloads | none: tools fetch or rebuild them (installers are listed, never preselected) |
+| **Uninstall** | every app in `/Applications` and `~/Applications`, each with what it keeps in `~/Library` | you pick the apps |
+| **Do it yourself** | your folders, biggest first, sizes filling in as you browse | yours: anything risky is marked ⚠ with the reason |
+
+The first two come preselected with what is safe: `enter`, then `y`. In the last two you mark
+things yourself, and at the end you choose where they go:
+
+```
+┌ Remove 1 app ────────────────────────────────────────────────────────┐
+│      2.1 GB  Paperboat  + 3 leftovers in Library                     │
+│                                                                      │
+│Total: 2.1 GB                                                         │
+│                                                                      │
+│  t   Move to the Trash    you can still put it back                  │
+│  x   Delete for good      frees the space now, no undo               │
+│  esc  keep looking                                                   │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 | Key | Does |
 |---|---|
-| `enter`, then `y` | clean the selection (`enter` while scanning confirms when the scan ends) |
-| `space` | toggle an item, or a whole category on its row |
-| `→` / `←` | open or close a category to pick single items |
-| `a` | select all / none |
-| `j` `k` `g` `G` | move |
-| `q`, `esc` | quit without deleting |
+| `enter` | open, or go ahead with what is selected |
+| `space` | select or mark the line you are on |
+| `→` `←` | open a category or folder, go back up |
+| `o` | show it in Finder (Do it yourself) |
+| `d` | review what you marked (Do it yourself) |
+| `?` | every key and symbol |
+| `q`, `esc` | back, or quit without deleting |
 
-## What it cleans
+Lines marked "waiting" can't go yet (a browser is still open, a tool is broken). The panel at the
+bottom says why and what to do, and pureko repeats it when it is done.
 
-| Category | What | How it comes back |
-|---|---|---|
-| `dev` | `target/` next to a `Cargo.toml`; `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo` next to a `package.json`, in projects idle for `--min-idle` days | next build or install |
-| `cache` | bun, npm, pnpm (`pnpm store prune`), Yarn, uv (`uv cache clean`), pip, Cargo registry and git checkouts, Go (`go clean`), Homebrew downloads | downloaded again when needed |
-| `app` | `~/Library/Caches/*` (not Apple's), `~/Library/Logs`, Electron cache folders in Application Support | the app rebuilds them |
-| `system` | temp entries in `$TMPDIR` untouched for a day, Xcode DerivedData, device support and simulator caches, `/Library/Logs` crash and diagnostic reports (through `sudo`) | rebuilt, or not needed |
-| `browser` | old `code_sign_clone` copies Chrome, Helium, Brave, Edge, Chromium and ego lite leave in the per-user temp folder after updates | not needed |
-| `trash` | `~/.Trash` (emptied through Finder if the terminal has no Full Disk Access) | gone |
-| `installers` | `.dmg`, `.pkg`, `.iso`, `.xip` in `~/Downloads`; listed, but **never selected by default** | download again |
+## For scripts and agents
 
-## Safety
+Three commands work without a screen:
 
-- Nothing is deleted without `enter` + `y`, or `--yes`.
-- Every path is checked right before deletion. It must be under your home folder, the per-user temp
-  folder or `/Library/Logs`. It must not be one of those roots itself, must not pass through a
-  symlink, and must not be in or contain `~/.ssh`, `~/.gnupg`, `~/.config`, `~/Documents`,
-  `~/Desktop`, `~/Library/Keychains` or `~/Library/Mail`.
-- Items that are unsafe right now are shown but can't be selected, with the reason:
-  - a browser's clones while that browser runs;
-  - a cache whose tool is broken;
-  - root-owned items when there is no terminal to ask for the sudo password.
-- Tools that own their cache clean it themselves (`pnpm`, `uv`, `go`), so their locks and
-  read-only files are respected.
-- Sizes marked `≤` are upper bounds (APFS clones share disk blocks). The real result is the
-  `Free space A → B` line printed after a run.
+```sh
+pureko trace paperboat            # everything Paperboat keeps on this Mac, read only
+pureko trace paperboat --json     # the same, for a program to read
+pureko trash <target>...          # move to the Trash, undoable
+pureko delete <target>...         # delete for good
+```
 
-Not cleaned on purpose:
-- language packs inside apps, because stripping them breaks the app's code signature;
-- anything in `/System`;
-- anything you made: documents, photos, mail.
+`trace` takes an app name, a bundle id (`app.paperboat`) or an `.app` path, and still works once
+the app is gone: that is how leftovers are found. It lists the app, its folders in `~/Library`
+(also inside a vendor's folder, like `Application Support/Google/Chrome`), its login items,
+crash reports and privacy permissions (as `tcc:<bundle id>`), plus what needs your password
+(installer receipts, `/Library`) as "left to you".
 
-## Agent skill
+```
+paperboat  (app.paperboat)  ·  5 found  ·  2.1 GB pureko can remove
+
+      1.6 GB  app              /Applications/Paperboat.app
+    488.2 MB  app data         ~/Library/Application Support/Paperboat  ⚠ what you made or saved in the app (chats, projects, accounts) lives here
+     38.0 MB  cache            ~/Library/Caches/app.paperboat
+     12.0 KB  settings         ~/Library/Preferences/app.paperboat.plist
+           –  permissions      tcc:app.paperboat
+
+Left to you:
+           –  install receipt  receipt:app.paperboat.pkg
+              needs your password: sudo pkgutil --forget app.paperboat.pkg
+
+Remove with `pureko trash <target>...` (undoable) or `pureko delete <target>...` (no undo).
+```
+
+`trash` and `delete` print the plan and ask. Without a terminal they only preview, unless you add
+`--yes`. They are all or nothing: if one target is refused, nothing happens and every refusal is
+printed, so an app is never half removed. `delete` refuses ⚠ items (what you made or saved in an
+app) unless you add `--risky`.
 
 `skills/pureko/SKILL.md` teaches AI coding agents (Claude Code and others that read `SKILL.md`) to
-preview first, ask before cleaning, and report the result. Link it into your agent's skills folder:
+preview first, show you the list, prefer the Trash and ask before anything risky. Link it into
+your agent's skills folder:
 
 ```sh
 ln -s "$PWD/skills/pureko" ~/.claude/skills/pureko
 ```
+
+## Safety
+
+A tool that deletes files is only worth having if it can't be turned against you: by a typo, by a
+script, or by an agent that read the wrong web page. So:
+
+- **One gate.** Every delete, from every screen and command, passes the same check right before it
+  happens. The path must be absolute, without `..`, inside your home folder (or the per-user temp
+  folder, or `/Library/Logs` for crash reports), with no symlink anywhere on the way, so a swapped
+  link can't redirect it.
+- **Never**: your home folder, or the folders macOS expects in it (`~/Library`, `~/Documents`, ...)
+  themselves; `~/.ssh`, `~/.gnupg`, `~/Library/Keychains`; anything in `/System`. The scanners also
+  stay out of `~/Documents`, `~/Desktop`, `~/.config` and `~/Library/Mail`.
+- **Not as root.** pureko refuses to run under `sudo` and checks that `HOME` is a folder you own,
+  so a doctored environment can't widen what it may touch. The one thing that needs root, system
+  crash reports, asks for your password on the terminal and is skipped without one.
+- **Open apps are left alone**, and so are their files in `~/Library`.
+- **Permissions go only with their app.** `tcc:` targets are refused while the app is installed,
+  unless the app goes in the same command, so pureko can't quietly take Full Disk Access away from
+  your backup or security tool. macOS's own apps keep theirs.
+- **A record of everything removed**, in `~/Library/Application Support/pureko/history.log`: when,
+  what, how big, and whether from a terminal or not. pureko refuses to delete that folder.
+- **File names can't fake the output.** Control characters in names are shown as `?`, so a crafted
+  name can't recolour the screen or forge a line, and targets containing them are refused.
+- **No network, no telemetry, no daemon, no self-update.** It runs when you run it, and only then.
+- Tools that own a cache clean it themselves (`pnpm store prune`, `uv cache clean`, `go clean`), so
+  their locks are respected.
+
+Not cleaned on purpose: language packs inside apps (stripping them breaks the code signature),
+anything in `/System`, and anything you made, unless you mark it yourself.
+
+Found a way around any of this? See [SECURITY.md](SECURITY.md).
+
+## What the categories hold
+
+Pick some with `--only`, for example `pureko junk --only cache,trash`.
+
+| Category | What | How it comes back |
+|---|---|---|
+| `dev` | `target/` next to a `Cargo.toml`; `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo` next to a `package.json`, in projects idle for `--min-idle` days | next build or install |
+| `cache` | bun, npm, pnpm, Yarn, uv, pip, Cargo registry and git checkouts, Go, Homebrew downloads | downloaded again when needed |
+| `app` | `~/Library/Caches/*` (not Apple's), `~/Library/Logs`, Electron cache folders | the app rebuilds them |
+| `system` | temp files untouched for a day, Xcode DerivedData and simulator caches, system crash reports | rebuilt, or not needed |
+| `browser` | old `code_sign_clone` copies Chrome, Brave, Edge, Helium and other Chromium browsers leave after updates | not needed |
+| `trash` | `~/.Trash` (through Finder if the terminal has no Full Disk Access) | gone |
+| `installers` | `.dmg`, `.pkg`, `.iso`, `.xip` in `~/Downloads`, never preselected | download again |
+
+Sizes marked `≤` are upper bounds (APFS clones share disk blocks). The real result is the
+`Free space A → B` line printed at the end.
+
+## Options
+
+```sh
+pureko -n                 # dry run: list what would go, delete nothing
+pureko junk -y            # no questions: clean what is selected by default
+pureko -j 8               # clean 8 items at a time (default: CPU cores)
+pureko dev --root ~/src   # look for projects only here (default: your home folder)
+pureko dev --min-idle 30  # a project counts as idle after 30 days (default 14)
+```
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+CI runs these on macOS, plus `cargo deny` for advisories and licenses. Releases are built by
+GitHub Actions from a tag, with signed build provenance.
 
 ## License
 

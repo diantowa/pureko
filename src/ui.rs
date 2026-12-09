@@ -2,20 +2,83 @@
 //! It opens before the scan is done and fills in as items are found.
 //! The fast path is `enter` then `y`; `enter` during the scan confirms as soon as it ends.
 
-use crate::model::{Category, Item, human};
-use crate::scan::Found;
+use crate::model::{Category, Item, human, tilde};
+use crate::scan::{Found, Stream};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::Duration;
 
-const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const TICK: Duration = Duration::from_millis(80);
+pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const TICK: Duration = Duration::from_millis(80);
+
+/// How a screen ended.
+pub enum Exit<T> {
+    /// The user confirmed: do this.
+    Done(T),
+    /// `q` / `esc`: back to the menu (or quit, without one).
+    Back,
+    /// `ctrl-c`: leave pureko.
+    Quit,
+}
+
+/// Where hand-picked things go, chosen at the very end.
+#[derive(Clone, Copy)]
+pub enum Fate {
+    Trash,
+    Delete,
+}
+
+/// What a key means on the "Trash or delete" box.
+pub fn fate_key(code: KeyCode) -> Option<Option<Fate>> {
+    match code {
+        KeyCode::Char('t' | 'T') | KeyCode::Enter => Some(Some(Fate::Trash)),
+        KeyCode::Char('x' | 'X') => Some(Some(Fate::Delete)),
+        KeyCode::Esc | KeyCode::Char('q') => Some(None),
+        _ => None,
+    }
+}
+
+/// The last step of uninstall and do-it-yourself: what will go, and how.
+pub fn draw_fate(f: &mut Frame, title: &str, list: Vec<Line<'static>>, total: &str, risky: usize) {
+    let mut text = list;
+    text.push(Line::default());
+    text.push(Line::from(vec!["Total: ".dark_gray(), total.to_string().bold()]));
+    if risky > 0 {
+        text.push(
+            Line::from(format!("⚠ {risky} of these {} risky: read the warnings above.", if risky == 1 { "is" } else { "are" })).yellow(),
+        );
+    }
+    text.push(Line::default());
+    text.push(Line::from(vec!["  t ".bold().black().on_cyan(), "  Move to the Trash".bold(), "    you can still put it back".dark_gray()]));
+    text.push(Line::from(vec![
+        "  x ".bold().white().on_red(),
+        "  Delete for good  ".bold(),
+        "    frees the space now, no undo".dark_gray(),
+    ]));
+    text.push(Line::from(vec!["  esc".dark_gray(), "  keep looking".dark_gray()]));
+    let height = u16::try_from(text.len() + 2).unwrap_or(u16::MAX).min(f.area().height);
+    let [area] = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center).areas(f.area());
+    let [area] = Layout::horizontal([Constraint::Percentage(80)]).flex(Flex::Center).areas(area);
+    f.render_widget(Clear, area);
+    let block = Block::bordered().title(format!(" {title} ").bold()).border_style(Style::new().cyan());
+    f.render_widget(Paragraph::new(text).block(block), area);
+}
+
+/// The first line of every screen.
+pub fn header(free: Option<u64>, right: Span<'static>) -> Line<'static> {
+    let free = free.map(|b| format!("  ·  {} free", human(b))).unwrap_or_default();
+    Line::from(vec![" pureko ".bold().black().on_cyan(), " プレコ".cyan(), free.dark_gray(), right])
+}
+
+pub fn spinner(tick: usize) -> &'static str {
+    SPINNER.get(tick % SPINNER.len()).copied().unwrap_or("·")
+}
 
 struct Group {
     category: Category,
@@ -68,6 +131,11 @@ impl Group {
         at
     }
 
+    /// Found but blocked for now (a browser is running, a tool is broken, ...).
+    fn waiting_bytes(&self) -> u64 {
+        self.items.iter().filter(|i| i.blocked.is_some()).map(|i| i.bytes).sum()
+    }
+
     /// What this category can actually free: blocked items don't count.
     fn cleanable_bytes(&self) -> u64 {
         self.items.iter().filter(|i| i.blocked.is_none()).map(|i| i.bytes).sum()
@@ -88,10 +156,20 @@ struct App {
     armed: bool,
     free: Option<u64>,
     flash: Option<&'static str>,
-    started: Instant,
     /// How long the whole scan took, once it has.
     took: Option<Duration>,
     tick: usize,
+    help: bool,
+    home: PathBuf,
+    /// `q` goes back to the menu rather than quitting.
+    back: bool,
+}
+
+/// What a key did on the clean screen.
+enum Out {
+    Clean,
+    Back,
+    Quit,
 }
 
 impl App {
@@ -99,7 +177,7 @@ impl App {
         self.groups.iter().any(|g| g.scanning)
     }
 
-    fn receive(&mut self, found: Found) {
+    fn receive(&mut self, found: Found, took: Option<Duration>) {
         match found {
             Found::Item(item) => {
                 let Some(g) = self.groups.iter().position(|g| g.category == item.category) else { return };
@@ -116,7 +194,7 @@ impl App {
                     group.scanning = false;
                 }
                 if !self.scanning() {
-                    self.took = Some(self.started.elapsed());
+                    self.took = took;
                     if self.armed {
                         self.armed = false;
                         self.ask();
@@ -181,7 +259,7 @@ impl App {
             None => return,
         };
         if let Some(group) = self.groups.get_mut(g) {
-            group.open = open;
+            group.open = open && !group.items.is_empty();
         }
         // Closing from an item jumps back to its category row.
         if !open {
@@ -194,19 +272,23 @@ impl App {
         self.cursor = self.cursor.saturating_add_signed(delta).min(last);
     }
 
-    /// `Some(true)` clean, `Some(false)` quit, `None` keep going.
-    fn handle(&mut self, code: KeyCode, mods: KeyModifiers) -> Option<bool> {
+    fn handle(&mut self, code: KeyCode, mods: KeyModifiers) -> Option<Out> {
         if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
-            return Some(false);
+            return Some(Out::Quit);
+        }
+        if self.help {
+            self.help = false;
+            return None;
         }
         if self.confirming {
             self.confirming = false;
             self.armed = false;
-            return matches!(code, KeyCode::Char('y' | 'Y') | KeyCode::Enter).then_some(true);
+            return matches!(code, KeyCode::Char('y' | 'Y') | KeyCode::Enter).then_some(Out::Clean);
         }
         self.flash = None;
         match code {
-            KeyCode::Char('q') | KeyCode::Esc => return Some(false),
+            KeyCode::Char('q') | KeyCode::Esc => return Some(Out::Back),
+            KeyCode::Char('?') => self.help = true,
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
             KeyCode::Home | KeyCode::Char('g') => self.cursor = 0,
@@ -229,46 +311,60 @@ impl App {
     }
 }
 
-/// Shows the scan as it streams in. `Ok(None)` when the user quits.
-pub fn choose(rx: &Receiver<Found>, categories: &[Category], free: Option<u64>) -> Result<Option<Vec<Item>>> {
+pub struct Choice {
+    pub clean: Vec<Item>,
+    /// Found but blocked: worth a "next time" tip after cleaning.
+    pub waiting: Vec<Item>,
+}
+
+/// Shows the scan as it streams in. `back`: opened from the menu, so `q` returns there and
+/// whatever was found is handed back to `stream` for next time.
+pub fn choose(stream: &mut Stream, categories: &[Category], free: Option<u64>, home: PathBuf, back: bool) -> Result<Exit<Choice>> {
     let mut order = categories.to_vec();
     order.sort();
     order.dedup();
-    let groups = order
-        .into_iter()
-        .map(|category| Group { category, items: Vec::new(), picked: Vec::new(), open: false, scanning: true })
-        .collect();
-    let mut app = App {
-        groups,
-        cursor: 0,
-        confirming: false,
-        armed: false,
-        free,
-        flash: None,
-        started: Instant::now(),
-        took: None,
-        tick: 0,
-    };
+    // A screen with a single group opens it: there is nothing else to look at.
+    let open = order.len() == 1;
+    let groups =
+        order.into_iter().map(|category| Group { category, items: Vec::new(), picked: Vec::new(), open, scanning: true }).collect();
+    let mut app =
+        App { groups, cursor: 0, confirming: false, armed: false, free, flash: None, took: None, tick: 0, help: false, home, back };
 
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, &mut app, rx);
+    let result = event_loop(&mut terminal, &mut app, stream);
     ratatui::restore();
 
-    if !result? {
-        return Ok(None);
+    match result? {
+        Out::Clean => {}
+        out => {
+            let mut found = Vec::new();
+            for g in app.groups {
+                found.extend(g.items.into_iter().map(|i| Found::Item(Box::new(i))));
+                if !g.scanning {
+                    found.push(Found::Done(g.category));
+                }
+            }
+            stream.unread(found);
+            return Ok(if matches!(out, Out::Quit) { Exit::Quit } else { Exit::Back });
+        }
     }
-    let chosen = app
-        .groups
-        .into_iter()
-        .flat_map(|g| g.items.into_iter().zip(g.picked).filter_map(|(item, on)| on.then_some(item)))
-        .collect();
-    Ok(Some(chosen))
+    let mut choice = Choice { clean: Vec::new(), waiting: Vec::new() };
+    for g in app.groups {
+        for (item, on) in g.items.into_iter().zip(g.picked) {
+            if on {
+                choice.clean.push(item);
+            } else if item.blocked.is_some() {
+                choice.waiting.push(item);
+            }
+        }
+    }
+    Ok(Exit::Done(choice))
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, rx: &Receiver<Found>) -> Result<bool> {
+fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, stream: &mut Stream) -> Result<Out> {
     loop {
-        while let Ok(found) = rx.try_recv() {
-            app.receive(found);
+        while let Some(found) = stream.next() {
+            app.receive(found, stream.took);
         }
         terminal.draw(|f| draw(f, app))?;
         // Wake up for keys, and every tick while the spinner turns.
@@ -279,24 +375,24 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, rx: &Receiver<Found
         }
         if let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
-            && let Some(done) = app.handle(key.code, key.modifiers)
+            && let Some(out) = app.handle(key.code, key.modifiers)
         {
-            return Ok(done);
+            return Ok(out);
         }
     }
 }
 
 fn draw(f: &mut Frame, app: &App) {
-    let [head, body, foot] =
-        Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(3)]).areas(f.area());
+    let [head, body, info, foot] =
+        Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(6), Constraint::Length(3)]).areas(f.area());
 
-    let free = app.free.map(|b| format!("  ·  {} free", human(b))).unwrap_or_default();
-    let spin = SPINNER.get(app.tick % SPINNER.len()).copied().unwrap_or("·");
-    let progress = match app.took {
-        Some(t) => format!("  ·  scanned in {:.1}s", t.as_secs_f64()).dark_gray(),
-        None => format!("  ·  {spin} scanning").cyan(),
+    let spin = spinner(app.tick);
+    let progress = match (app.took, app.scanning()) {
+        (_, true) => format!("  ·  {spin} scanning").cyan(),
+        (Some(t), false) => format!("  ·  scanned in {:.1}s", t.as_secs_f64()).dark_gray(),
+        (None, false) => "".into(),
     };
-    f.render_widget(Line::from(vec![" pureko ".bold().black().on_cyan(), " プレコ".cyan(), free.dark_gray(), progress]), head);
+    f.render_widget(header(app.free, progress), head);
 
     let rows: Vec<Row> = app
         .rows()
@@ -309,31 +405,133 @@ fn draw(f: &mut Frame, app: &App) {
             }
         })
         .collect();
-    let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(34), Constraint::Length(10)])
+    let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(30), Constraint::Length(12)])
         .column_spacing(2)
         .row_highlight_style(Style::new().bg(Color::DarkGray))
         .highlight_symbol("› ");
     let mut state = TableState::default().with_selected(Some(app.cursor));
     f.render_stateful_widget(table, body, &mut state);
 
+    draw_info(f, app, info);
+
     let (count, bytes, approx, unknown) = app.selection();
-    let total = format!("{}{}{}", if approx { "up to " } else { "" }, human(bytes), if unknown { " + Trash" } else { "" });
+    let frees = match (bytes, unknown) {
+        (0, true) => "empties the Trash".to_string(),
+        (_, true) => format!("frees {}{} and empties the Trash", if approx { "up to " } else { "" }, human(bytes)),
+        _ => format!("frees {}{}", if approx { "up to " } else { "" }, human(bytes)),
+    };
     let status = if app.confirming {
         Line::from(vec![
-            format!(" Delete {count} items, {total}? ").bold().white().on_red(),
-            "  y / enter = go · any other key = back".dark_gray(),
+            format!(" Delete {count} {}? This {frees}. ", plural(count, "item")).bold().white().on_red(),
+            "  y = yes · any other key = back".dark_gray(),
         ])
+    } else if let Some(msg) = app.flash {
+        Line::from(format!(" {msg}").yellow())
+    } else if count == 0 {
+        Line::from(" Nothing selected. Move to a line and press space to select it.".yellow())
     } else {
-        let mut spans = vec![Span::from(format!(" {count} selected · {total}")).bold()];
-        if let Some(msg) = app.flash {
-            spans.push(format!("   {msg}").yellow());
+        let mut line = Line::from(vec![format!(" {count} {} selected", plural(count, "item")).bold(), format!(" · {frees}").into()]);
+        // Reassure newcomers, but only where it fits: a cut sentence reads worse than none.
+        let calm = "   Nothing is deleted until you press enter, then y.";
+        if line.width() + calm.chars().count() <= usize::from(foot.width) {
+            line.push_span(calm.dark_gray());
         }
-        Line::from(spans)
+        line
     };
-    let keys = Line::from(
-        "  space toggle · →/← open/close · a all/none · enter clean · q quit".dark_gray(),
-    );
+    let keys = Line::from(vec![
+        " enter".bold(),
+        " clean · ".dark_gray(),
+        "space".bold(),
+        " select · ".dark_gray(),
+        "→".bold(),
+        " show items · ".dark_gray(),
+        "?".bold(),
+        " help · ".dark_gray(),
+        "q".bold(),
+        if app.back { " back".dark_gray() } else { " quit".dark_gray() },
+    ]);
     f.render_widget(Paragraph::new(vec![Line::default(), status, keys]), foot);
+
+    if app.help {
+        draw_help(f, app.back);
+    }
+}
+
+/// Explains the highlighted line in plain words.
+fn draw_info(f: &mut Frame, app: &App, area: Rect) {
+    let block = Block::new().borders(Borders::TOP).border_style(Style::new().dark_gray());
+    let (title, lines): (String, Vec<Line>) = match app.current() {
+        Some(RowRef::Group(g)) => {
+            let Some(group) = app.groups.get(g) else { return };
+            let mut lines = vec![Line::from(group.category.about())];
+            let waiting = group.waiting_bytes();
+            if !group.scanning && waiting > 0 {
+                let reasons = unique_reasons(group);
+                lines.push(Line::from(format!("{} more is waiting: {reasons}.", human(waiting))).yellow());
+            } else if !group.scanning && group.items.is_empty() {
+                lines.push(Line::from("Nothing to clean here right now.").green());
+            }
+            (format!(" {} ", group.category.title()), lines)
+        }
+        Some(RowRef::Item(g, n)) => {
+            let Some(item) = app.groups.get(g).and_then(|g| g.items.get(n)) else { return };
+            let mut lines = vec![Line::from(vec!["Where: ".dark_gray(), tilde(&item.path, &app.home).into()])];
+            match &item.blocked {
+                Some(reason) => lines.push(Line::from(format!("Can't be cleaned right now: {reason}.")).yellow()),
+                None if !item.detail.is_empty() => lines.push(Line::from(vec!["Note:  ".dark_gray(), item.detail.clone().into()])),
+                None => {}
+            }
+            if item.approx {
+                lines.push(Line::from("≤ means \"at most\": part of this space is shared with other files.").dark_gray());
+            }
+            lines.push(Line::from(item.category.hint().to_string()).dark_gray());
+            (format!(" {} ", item.label), lines)
+        }
+        None => (String::new(), Vec::new()),
+    };
+    let block = block.title(Line::from(title).bold());
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), area);
+}
+
+/// "quit Helium first, quit ego lite first"
+fn unique_reasons(group: &Group) -> String {
+    let mut reasons: Vec<&str> = group.items.iter().filter_map(|i| i.blocked.as_deref()).collect();
+    reasons.sort_unstable();
+    reasons.dedup();
+    reasons.join(", ")
+}
+
+fn draw_help(f: &mut Frame, back: bool) {
+    let text = vec![
+        Line::from("How it works".bold()),
+        Line::from("pureko found files that are safe to delete. The checked ones go when you press"),
+        Line::from("enter, then y. Nothing happens before that."),
+        Line::default(),
+        Line::from("Keys".bold()),
+        Line::from("  enter      clean what is selected"),
+        Line::from("  space      select or unselect the line (a whole group on its title)"),
+        Line::from("  → / ←      show or hide the items of a group"),
+        Line::from("  ↑ / ↓      move (or j / k)"),
+        Line::from("  a          select everything / nothing"),
+        Line::from(if back { "  q / esc    back to the menu, nothing deleted" } else { "  q / esc    quit without deleting anything" }),
+        Line::default(),
+        Line::from("Symbols".bold()),
+        Line::from(vec!["  ●".green(), "  selected      ".into(), "◐".yellow(), "  partly selected".into()]),
+        Line::from(vec!["  ○".dark_gray(), "  not selected  ".into(), "✓".green(), "  nothing to clean".into()]),
+        Line::from(vec!["  –".dark_gray(), "  waiting: can't be cleaned now, the bottom panel says why".into()]),
+        Line::from("  ≤  at most this size (shared with other files)    ?  size unknown"),
+        Line::default(),
+        Line::from("press any key".dark_gray()),
+    ];
+    let [area] = Layout::vertical([Constraint::Length(21)]).flex(Flex::Center).areas(f.area());
+    let [area] = Layout::horizontal([Constraint::Length(84)]).flex(Flex::Center).areas(area);
+    f.render_widget(Clear, area);
+    let block = Block::bordered().title(" pureko help ".bold()).border_style(Style::new().cyan());
+    f.render_widget(Paragraph::new(text).block(block), area);
+}
+
+pub fn plural(n: usize, word: &str) -> String {
+    if n == 1 { word.to_string() } else { format!("{word}s") }
 }
 
 fn mark(check: &Check) -> Span<'static> {
@@ -348,13 +546,13 @@ fn group_row(g: &Group, spin: &'static str) -> Row<'static> {
     let arrow = if g.open { "▾" } else { "▸" };
     let blocked = g.items.iter().filter(|i| i.blocked.is_some()).count();
     let n = g.items.len();
-    let mut count = format!("{n} {}", if n == 1 { "item" } else { "items" });
+    let mut count = format!("{n} {}", plural(n, "item"));
     if blocked > 0 {
-        count.push_str(&format!(", {blocked} blocked"));
+        count = if blocked == n { format!("{count}, all waiting") } else { format!("{count}, {blocked} waiting") };
     }
     let (mark, count) = match (g.scanning, g.items.is_empty()) {
         (true, _) => (spin.cyan(), format!("{count} · scanning").cyan()),
-        (false, true) => ("✓".green(), "clean".green()),
+        (false, true) => ("✓".green(), "nothing to clean".green()),
         (false, false) => (mark(&g.check()), count.dark_gray()),
     };
     let approx = if g.items.iter().any(|i| i.approx && i.blocked.is_none()) { "≤" } else { "" };
@@ -362,6 +560,9 @@ fn group_row(g: &Group, spin: &'static str) -> Row<'static> {
         String::new()
     } else if g.items.iter().all(|i| i.unknown_size) {
         "?".to_string()
+    } else if g.cleanable_bytes() == 0 {
+        // Everything is waiting: show what is waiting rather than a bare "0 B".
+        format!("≤{}", human(g.waiting_bytes()))
     } else {
         format!("{approx}{}", human(g.cleanable_bytes()))
     };
