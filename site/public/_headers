@@ -14,13 +14,19 @@
   Cache-Control: public, max-age=31536000, immutable
 
 # One block a file: a pattern takes a single *. Change one of these, and give it a new name.
-/site-v1.css
+/site-v2.css
   Cache-Control: public, max-age=31536000, immutable
 
-/site-v1.js
+/site-v2.js
   Cache-Control: public, max-age=31536000, immutable
 
-/og-v1.png
+/og-v2.png
+  Cache-Control: public, max-age=31536000, immutable
+
+/glass-a-v1.webp
+  Cache-Control: public, max-age=31536000, immutable
+
+/glass-b-v1.webp
   Cache-Control: public, max-age=31536000, immutable
 
 /favicon-v1.svg
