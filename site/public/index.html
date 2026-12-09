@@ -38,12 +38,12 @@
     <p class="intro">pureko is a disk cleaner for the terminal. It finds the build files of projects you left alone, the caches your tools pile up, and apps with everything they leave behind. You look at all of it first. Nothing is deleted until you say so.</p>
 
     <div class="install">
-      <code id="install-cmd">cargo install pureko</code>
+      <code id="install-cmd">curl -fsSL https://pureko.diantowa.com/install | sh</code>
       <button class="btn primary" type="button" data-copy="install-cmd">
         <span class="label">Copy</span>
       </button>
     </div>
-    <p class="meta">macOS only. Or take the <a href="https://github.com/diantowa/pureko/releases">signed binary</a> for Apple silicon and Intel.</p>
+    <p class="meta">macOS, Apple silicon and Intel. It checks the download, adds pureko to your PATH and sets up the skill for your AI agents. <a href="/install">Read the script</a> first, or use <code>cargo install pureko</code>.</p>
   </section>
 
   <figure class="term" aria-label="pureko's first screen, with sample numbers">
@@ -110,7 +110,7 @@
       <li><b>Finds leftovers after the app is gone</b>, inside a vendor's folder too, plus login items, crash reports and privacy permissions.</li>
       <li><b>All or nothing.</b> If one target is refused, nothing happens, so an app is never half removed.</li>
       <li><b>Risky data needs consent.</b> Deleting what you made in an app needs <code>--risky</code>. The Trash never does, since you can put things back.</li>
-      <li><b>An agent skill is included</b>, so agents preview first, show you the list and ask.</li>
+      <li><b>An agent skill is included</b>, so agents preview first, show you the list and ask. <code>pureko skill</code> sets it up for Claude Code and Codex.</li>
     </ul>
   </section>
 
@@ -141,7 +141,7 @@
   <section class="section end" aria-labelledby="start">
     <h2 id="start">Start here</h2>
     <div class="install">
-      <code id="install-cmd-2">cargo install pureko &amp;&amp; pureko</code>
+      <code id="install-cmd-2">curl -fsSL https://pureko.diantowa.com/install | sh</code>
       <button class="btn primary" type="button" data-copy="install-cmd-2">
         <span class="label">Copy</span>
       </button>

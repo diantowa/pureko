@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- An installer: `curl -fsSL https://pureko.diantowa.com/install | sh` downloads the latest
+  release, checks its sha256 (and its build provenance when the GitHub CLI is signed in), puts
+  pureko in `~/.pureko/bin`, adds that to your PATH once and sets up the agent skill.
+- `pureko skill` puts the agent skill, built into the binary, in `~/.claude/skills`,
+  `~/.codex/skills` and `~/.agents/skills` for the agents you have; a skill folder you linked
+  yourself is left alone. `pureko skill --remove` takes it away.
+
 ## 0.2.0
 
 - A start menu: Dev junk, Caches, Uninstall and Do it yourself, each also a command

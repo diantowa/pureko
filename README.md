@@ -30,29 +30,47 @@ Website: https://pureko.diantowa.com
 
 ## Install
 
-With Rust ([rustup.rs](https://rustup.rs), 1.88 or newer), from crates.io:
-
 ```sh
-cargo install pureko
-pureko
+curl -fsSL https://pureko.diantowa.com/install | sh
 ```
 
-The same `cargo install pureko` updates it; `cargo uninstall pureko` removes it.
+It downloads the latest [release](https://github.com/diantowa/pureko/releases), checks its
+sha256 (and, if the GitHub CLI is signed in, that GitHub built it from this source), puts
+`pureko` in `~/.pureko/bin`, adds that to your PATH in your shell's startup file and sets up the
+skill for your AI agents. It tells you each thing it changed:
 
-Without Rust, take the universal binary (Apple silicon and Intel) from
-[Releases](https://github.com/diantowa/pureko/releases). Check that GitHub built it from this
-source, then put it in a folder on your `PATH`:
+```
+pureko v0.3.0 was installed to ~/.pureko/bin/pureko
+Checked: checksum and signed build provenance.
 
-```sh
-gh release download v0.2.0 --repo diantowa/pureko --pattern '*.tar.gz'
-gh attestation verify pureko-v0.2.0-macos.tar.gz --repo diantowa/pureko
-tar -xzf pureko-v0.2.0-macos.tar.gz
-mkdir -p ~/.local/bin && mv pureko ~/.local/bin/
+Added "~/.pureko/bin" to $PATH in "~/.zshrc"
+
+Setting up the skill for your AI agents:
+  ✓ Claude Code          ~/.claude/skills/pureko
+  ✓ Codex                ~/.codex/skills/pureko
+
+To get started, run:
+
+  exec zsh
+  pureko
 ```
 
-The binary isn't notarized. Downloaded with `gh` or `curl` it runs as is; downloaded in a
-browser, macOS stops it until you clear the quarantine flag after verifying it:
-`xattr -d com.apple.quarantine ~/.local/bin/pureko`.
+[Read the script](https://pureko.diantowa.com/install) before you run it; it is short.
+`PUREKO_NO_MODIFY_PATH=1` leaves your startup file alone, `PUREKO_NO_SKILL=1` skips the skill,
+`PUREKO_VERSION=v0.3.0` picks a release. Run it again to update.
+
+With Rust ([rustup.rs](https://rustup.rs), 1.88 or newer) instead:
+
+```sh
+cargo install pureko     # cargo's bin folder is already on your PATH
+pureko skill             # the skill for your AI agents
+```
+
+To check a downloaded release by hand:
+`gh attestation verify pureko-v0.3.0-macos.tar.gz --repo diantowa/pureko`.
+
+To remove it: `pureko skill --remove`, then `rm -rf ~/.pureko` and delete the two lines marked
+`# pureko` from your shell's startup file (or `cargo uninstall pureko`).
 
 macOS only.
 
@@ -133,13 +151,11 @@ Remove with `pureko trash <target>...` (undoable) or `pureko delete <target>...`
 printed, so an app is never half removed. `delete` refuses ⚠ items (what you made or saved in an
 app) unless you add `--risky`.
 
-`skills/pureko/SKILL.md` teaches AI coding agents (Claude Code and others that read `SKILL.md`) to
-preview first, show you the list, prefer the Trash and ask before anything risky. Link it into
-your agent's skills folder:
-
-```sh
-ln -s "$PWD/skills/pureko" ~/.claude/skills/pureko
-```
+The skill (`skills/pureko/SKILL.md`, also built into the binary) teaches AI coding agents to
+preview first, show you the list, prefer the Trash and ask before anything risky.
+`pureko skill` puts it where Claude Code, Codex and agents reading `~/.agents/skills` look for
+it, for the ones you have; the installer runs it for you. A skill folder you linked there
+yourself is left as it is.
 
 ## Safety
 

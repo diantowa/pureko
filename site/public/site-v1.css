@@ -69,10 +69,10 @@ h1 .lead { color: var(--ink-10); }
 .meta { margin: 12px 0 0; font-size: 15px; line-height: 24px; color: var(--ink-10); }
 
 .install {
-  display: flex; align-items: center; gap: 8px; margin-top: 28px; max-width: 440px;
-  padding: 4px 4px 4px 16px; border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-card);
+  display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin-top: 28px; max-width: 640px;
+  padding: 10px 4px 4px; border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-card);
 }
-.install code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 15px; line-height: 24px; scrollbar-width: none; }
+.install code { flex: 1; min-width: 0; padding: 0 12px 6px; overflow-wrap: anywhere; font-size: 14px; line-height: 22px; }
 .btn {
   flex: none; height: 44px; min-width: 88px; padding: 0 14px; border: 0; border-radius: 6px; cursor: pointer;
   font: inherit; letter-spacing: -.01em; transition: background-color 150ms var(--ease), transform 150ms var(--ease);
@@ -123,6 +123,8 @@ h2 { font-size: 24px; line-height: 32px; letter-spacing: -.01em; }
   .cards { grid-template-columns: 1fr 1fr; gap: 16px; }
   .section { padding: 48px 0; }
   .btn { height: 36px; }
+  .install { flex-direction: row; align-items: center; gap: 8px; padding: 4px 4px 4px 16px; }
+  .install code { padding: 0; font-size: 15px; line-height: 24px; }
   .pill { height: 32px; }
 }
 

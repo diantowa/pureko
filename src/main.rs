@@ -8,6 +8,7 @@ mod menu;
 mod model;
 mod scan;
 mod size;
+mod skill;
 #[cfg(test)]
 mod testing;
 mod trace;
@@ -100,6 +101,12 @@ enum Cmd {
         #[arg(long)]
         risky: bool,
     },
+    /// Teach your AI agents (Claude Code, Codex, ...) to use pureko safely.
+    Skill {
+        /// Take the skill away again.
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 const DEV: [Category; 1] = [Category::Dev];
@@ -114,6 +121,7 @@ Examples:
   pureko diy ~/Movies    browse a folder and pick what goes yourself
   pureko trace zoom      everything Zoom keeps on this Mac
   pureko trash ~/Library/Caches/us.zoom.xos --yes
+  pureko skill           set up the skill for your AI agents
 
 Categories for -o: dev, cache, app, system, browser, trash, installers";
 
@@ -162,6 +170,9 @@ fn home() -> Result<PathBuf> {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let home = home()?;
+    if let Some(Cmd::Skill { remove }) = &cli.cmd {
+        return skill::run(&home, *remove);
+    }
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
     let user_dir = scan::user_dir();
     let ctx = Arc::new(scan::Ctx {
@@ -200,6 +211,7 @@ fn run() -> Result<()> {
         }
         Some(Cmd::Trash { targets, risky }) => return env.remove(targets, ui::Fate::Trash, *risky),
         Some(Cmd::Delete { targets, risky }) => return env.remove(targets, ui::Fate::Delete, *risky),
+        Some(Cmd::Skill { .. }) => return Ok(()),
         None if screens && env.cli.only.is_empty() => return env.menu(),
         None => env.clean(&env.categories(&Category::ALL), None, false)?,
     };

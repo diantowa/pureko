@@ -1,0 +1,138 @@
+#!/bin/sh
+# pureko installer: curl -fsSL https://pureko.diantowa.com/install | sh
+#
+# What it does, in order:
+#   1. downloads the latest release from https://github.com/diantowa/pureko/releases
+#   2. checks its sha256, and with the GitHub CLI (gh) also its signed build provenance
+#   3. puts the binary in ~/.pureko/bin
+#   4. adds ~/.pureko/bin to your PATH in your shell's startup file, once
+#   5. runs `pureko skill` so your AI agents know how to use it safely
+#
+# Settings, as environment variables:
+#   PUREKO_VERSION=v0.3.0     a given release instead of the latest
+#   PUREKO_INSTALL=~/.pureko  where it goes (the binary lands in its bin/)
+#   PUREKO_NO_MODIFY_PATH=1   leave your shell's startup file alone
+#   PUREKO_NO_SKILL=1         don't set up the agent skill
+#
+# Remove it again: pureko skill --remove; rm -rf ~/.pureko; and delete the two lines
+# marked "# pureko" from your shell's startup file.
+
+# Everything is inside main, called on the last line: a download cut short runs nothing.
+set -eu
+
+repo=diantowa/pureko
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'pureko install: %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || fail "needs $1"; }
+fetch() { curl --proto '=https' --tlsv1.2 -fsSL "$@"; }
+
+# ~/x for paths in the home folder, as people write them.
+tildify() {
+  case $1 in
+    "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+main() {
+  [ "$(uname -s)" = Darwin ] || fail "pureko is for macOS only"
+  [ "$(id -u)" != 0 ] || fail "run this as yourself, not with sudo: pureko lives in your home folder"
+  [ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "HOME isn't set to your home folder"
+  need curl; need tar; need shasum; need uname; need mktemp
+
+  install_dir=${PUREKO_INSTALL:-$HOME/.pureko}
+  case $install_dir in /*) ;; *) fail "PUREKO_INSTALL must be an absolute path" ;; esac
+  bin_dir=$install_dir/bin
+
+  version=${PUREKO_VERSION:-}
+  if [ -z "$version" ]; then
+    latest=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
+      "https://github.com/$repo/releases/latest") || fail "can't reach GitHub"
+    version=${latest##*/}
+  fi
+  printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "not a release: $version"
+
+  asset=pureko-$version-macos.tar.gz
+  url=https://github.com/$repo/releases/download/$version/$asset
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT INT TERM
+
+  say "Downloading pureko $version"
+  fetch "$url" -o "$tmp/$asset" || fail "can't download $url"
+  fetch "$url.sha256" -o "$tmp/$asset.sha256" || fail "can't download the checksum"
+  (cd "$tmp" && shasum -a 256 -c "$asset.sha256" >/dev/null 2>&1) || fail "checksum doesn't match: not installing"
+  checked="checksum"
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    gh attestation verify "$tmp/$asset" --repo "$repo" >/dev/null 2>&1 \
+      || fail "this download wasn't built by $repo's release workflow: not installing"
+    checked="checksum and signed build provenance"
+  fi
+
+  tar -xzf "$tmp/$asset" -C "$tmp" ./pureko || fail "the archive has no pureko in it"
+  mkdir -p "$bin_dir"
+  chmod 755 "$tmp/pureko"
+  mv -f "$tmp/pureko" "$bin_dir/pureko"
+  "$bin_dir/pureko" --version >/dev/null 2>&1 || fail "$(tildify "$bin_dir")/pureko doesn't run on this Mac"
+
+  say ""
+  say "pureko $version was installed to $(tildify "$bin_dir")/pureko"
+  say "Checked: $checked."
+
+  # PATH: one marked line in the startup file of the shell you log in with.
+  on_path=0
+  case ":$PATH:" in *":$bin_dir:"*) on_path=1 ;; esac
+  shell_name=$(basename "${SHELL:-/bin/zsh}")
+  if [ "$bin_dir" = "$HOME/.pureko/bin" ]; then shown_dir='$HOME/.pureko/bin'; else shown_dir=$bin_dir; fi
+  case $shell_name in
+    zsh) rc=${ZDOTDIR:-$HOME}/.zshrc; line="export PATH=\"$shown_dir:\$PATH\"" ;;
+    bash) rc=$HOME/.bash_profile; line="export PATH=\"$shown_dir:\$PATH\"" ;;
+    fish) rc=$HOME/.config/fish/config.fish; line="fish_add_path \"$shown_dir\"" ;;
+    *) rc= ; line= ;;
+  esac
+
+  reload=
+  if [ "$on_path" = 1 ]; then
+    :
+  elif [ -n "${PUREKO_NO_MODIFY_PATH:-}" ]; then
+    say ""
+    say "Add $(tildify "$bin_dir") to your PATH to run it as pureko."
+  elif [ -z "$rc" ]; then
+    say ""
+    say "Your shell ($shell_name) isn't one this script knows: add $(tildify "$bin_dir") to your PATH yourself."
+  elif [ -f "$rc" ] && grep -qsF "$line" "$rc"; then
+    reload=$rc
+  else
+    mkdir -p "$(dirname "$rc")"
+    printf '\n# pureko\n%s\n' "$line" >> "$rc"
+    say ""
+    say "Added \"$(tildify "$bin_dir")\" to \$PATH in \"$(tildify "$rc")\""
+    reload=$rc
+  fi
+
+  # Another pureko (from cargo, say) earlier on the PATH would win over this one.
+  other=$(command -v pureko 2>/dev/null || true)
+  if [ -n "$other" ] && [ "$other" != "$bin_dir/pureko" ]; then
+    say ""
+    say "Note: $(tildify "$other") is also installed and comes first on your PATH."
+  fi
+
+  if [ -z "${PUREKO_NO_SKILL:-}" ]; then
+    say ""
+    say "Setting up the skill for your AI agents:"
+    "$bin_dir/pureko" skill || say "  (skipped: run \`pureko skill\` later to try again)"
+  fi
+
+  say ""
+  say "To get started, run:"
+  say ""
+  if [ -n "$reload" ]; then
+    case $shell_name in
+      fish) say "  source $(tildify "$reload")" ;;
+      *) say "  exec $shell_name" ;;
+    esac
+  fi
+  say "  pureko"
+}
+
+main "$@"

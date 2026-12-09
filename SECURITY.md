@@ -24,7 +24,7 @@ Supported: the latest release only.
 | Covering tracks | Everything removed is written to `~/Library/Application Support/pureko/history.log`, which pureko refuses to delete. pureko has no secure erase: deleted files are ordinary unlinks |
 | A crafted file name that forges pureko's output or the terminal's state | Control characters are shown as `?`; targets containing them are refused; JSON output escapes them |
 | Command injection into helpers | Helpers are called by absolute path (`/usr/bin/trash`, `/usr/bin/tccutil`, ...) with arguments, never through a shell; the Finder fallback passes the path as an AppleScript argument, never spliced into the script |
-| A compromised dependency or build | `Cargo.lock` is committed, CI runs `cargo deny` (RustSec advisories, licenses, crates.io only), GitHub Actions are pinned by commit, and release binaries carry signed build provenance (`gh attestation verify`) |
+| A compromised dependency or build | `Cargo.lock` is committed, CI runs `cargo deny` (RustSec advisories, licenses, crates.io only), GitHub Actions are pinned by commit, and release binaries carry signed build provenance (`gh attestation verify`), which the installer checks when the GitHub CLI is signed in, after the sha256 |
 
 ## What it doesn't defend against
 
@@ -33,6 +33,8 @@ Supported: the latest release only.
   made after the warning.
 - Tools pureko asks to clean their own caches (`pnpm`, `uv`, `go`) are found on your `PATH`, like
   when you run them yourself.
+
+`pureko skill` writes one file, `SKILL.md`, in the skill folders of agents you have, never through a link, and `--remove` takes away only a SKILL.md that is pureko's.
 
 pureko never opens a network connection, sends no telemetry, runs no background process and
 never updates itself.
