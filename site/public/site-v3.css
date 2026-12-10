@@ -276,7 +276,25 @@ h1 .lead { display: block; color: var(--fg-3); }
 .frame .g { color: var(--t-g); }
 .frame .y { color: var(--t-y); }
 .frame .k { background: var(--t-c); color: var(--t-bg); }
+.frame .o { color: var(--accent); }
+.frame .ko { background: var(--accent); color: var(--t-bg); }
 .frame .dim { opacity: .55; }
+
+/* The intro: the pleco surfaces, works its mouth, then says its name (src/logo.rs, at 100x24). */
+.frame.intro { position: relative; height: calc(var(--lh) * 24em); overflow: hidden; }
+.intro .face {
+  position: absolute;
+  left: 15ch;
+  top: calc(var(--lh) * 2em);
+  width: 40ch;
+  height: calc(var(--lh) * 20em);
+  transform: translateY(calc(var(--lh) * 22em));
+}
+.intro.risen .face { transform: none; }
+.face g { visibility: hidden; }
+.face[data-m="open"] .m-open, .face[data-m="half"] .m-half, .face[data-m="shut"] .m-shut { visibility: visible; }
+.intro .name { opacity: 0; }
+.intro.named .name { opacity: 1; }
 
 .float {
   position: absolute;
@@ -466,6 +484,8 @@ h1 .lead { display: block; color: var(--fg-3); }
 @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
   .rv { opacity: 0; transform: translateY(16px); transition: opacity 700ms var(--ease) var(--d, 0ms), transform 800ms var(--ease) var(--d, 0ms); }
   .rv.in { opacity: 1; transform: none; }
+  .intro.risen .face { transition: transform 480ms var(--ease); }
+  .intro.named .name { transition: opacity 240ms var(--ease); }
   .term.typing .t-l { visibility: hidden; }
   .term.typing .t-l.on { visibility: visible; }
   .t-l.typing .t-c { clip-path: inset(0 calc(100% - var(--n, 0) * 1ch) 0 0); }

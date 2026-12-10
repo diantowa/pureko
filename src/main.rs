@@ -4,6 +4,7 @@ mod clean;
 mod diy;
 mod guard;
 mod history;
+mod logo;
 mod menu;
 mod model;
 mod scan;
@@ -245,8 +246,9 @@ impl Env {
         let mut dev = Stream::start(Arc::clone(&self.ctx), &DEV);
         let mut junk = Stream::start(Arc::clone(&self.ctx), &JUNK);
         let mut cursor = 0;
+        let mut intro = true;
         loop {
-            let mode = match menu::pick(&mut dev, &mut junk, self.free(), &mut cursor)? {
+            let mode = match menu::pick(&mut dev, &mut junk, self.free(), &mut cursor, std::mem::take(&mut intro))? {
                 Exit::Done(mode) => mode,
                 Exit::Back | Exit::Quit => break,
             };

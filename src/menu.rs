@@ -1,6 +1,7 @@
 //! The first screen: four ways in. The two scans start before it opens, so their sizes fill in
 //! while you read, and the screen you pick shows them at once.
 
+use crate::logo;
 use crate::model::human;
 use crate::scan::Stream;
 use crate::ui::{Exit, TICK, header, spinner};
@@ -61,12 +62,38 @@ const ENTRIES: [Entry; 4] = [
     },
 ];
 
-/// `cursor` survives between visits, so coming back lands where you left.
-pub fn pick(dev: &mut Stream, junk: &mut Stream, free: Option<u64>, cursor: &mut usize) -> Result<Exit<Mode>> {
+/// `cursor` survives between visits, so coming back lands where you left. `intro` plays the
+/// pleco first: only on the first visit.
+pub fn pick(dev: &mut Stream, junk: &mut Stream, free: Option<u64>, cursor: &mut usize, intro: bool) -> Result<Exit<Mode>> {
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, dev, junk, free, cursor);
+    let result = play_intro(&mut terminal, dev, junk, intro)
+        .and_then(|go_on| if go_on { event_loop(&mut terminal, dev, junk, free, cursor) } else { Ok(Exit::Quit) });
     ratatui::restore();
     result
+}
+
+/// Plays until it ends or a key is pressed; false when that key was ctrl-c.
+fn play_intro(terminal: &mut DefaultTerminal, dev: &mut Stream, junk: &mut Stream, intro: bool) -> Result<bool> {
+    let size = terminal.size()?;
+    if !intro || !logo::fits(size.width, size.height) {
+        return Ok(true);
+    }
+    let mut step = 0;
+    while step <= logo::TICKS {
+        dev.poll();
+        junk.poll();
+        terminal.draw(|f| logo::draw(f, step))?;
+        if !event::poll(TICK)? {
+            step += 1;
+            continue;
+        }
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            return Ok(!(key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)));
+        }
+    }
+    Ok(true)
 }
 
 fn event_loop(

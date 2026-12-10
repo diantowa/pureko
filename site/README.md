@@ -7,7 +7,7 @@ bunx wrangler dev        # http://localhost:8787
 bunx wrangler deploy     # publishes to pureko.diantowa.com
 ```
 
-Files with `-vN` in their name (`site-v2.css`, `glass-a-v1.webp`, …) are cached for a year: change one, and give it the next number, in `index.html`, `404.html` and `_headers`.
+Files with `-vN` in their name (`site-v3.css`, `glass-a-v1.webp`, …) are cached for a year: change one, and give it the next number, in `index.html`, `404.html` and `_headers`.
 
 The terminal screens in the showcase are generated. After changing `demo.py`, run it to rewrite them in `public/index.html`:
 

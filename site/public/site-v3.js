@@ -28,8 +28,16 @@ if (screen && tabs.length) {
   const frames = new Map([...screen.querySelectorAll(".frame")].map((f) => [f.dataset.frame, f]));
   let view = "menu";
   let cursor = 0;
+  let intro = null; // the pleco, while it plays: { timers }
 
+  const stopIntro = () => {
+    if (!intro) return false;
+    intro.timers.forEach(clearTimeout);
+    intro = null;
+    return true;
+  };
   const show = () => {
+    stopIntro();
     const name = view === "menu" ? `menu-${cursor}` : view;
     for (const [key, frame] of frames) frame.hidden = key !== name;
     for (const tab of tabs) {
@@ -58,12 +66,14 @@ if (screen && tabs.length) {
   });
 
   screen.addEventListener("click", (e) => {
+    if (intro) return void show();
     const line = e.target.closest("[data-go]");
     if (line && view === "menu") open(MODES[Number(line.dataset.go)]);
   });
 
   screen.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (intro) return void (e.preventDefault(), show()); // like pureko: any key skips it, and is spent
     const key = e.key;
     if (view === "menu") {
       if (key === "ArrowUp" || key === "k") cursor = Math.max(0, cursor - 1);
@@ -79,11 +89,56 @@ if (screen && tabs.length) {
     }
   });
 
-  scan();
+  /* The intro, at pureko's pace: 80 ms a tick. Six to surface, the mouth opens, gulps and opens
+     again, the name comes in on the eighth, and the menu takes over. */
+  const pleco = frames.get("intro");
+  const face = pleco?.querySelector(".face");
+  const TICK = 80;
+  const CHOMP = ["half", "open", "half", "shut", "half", "open"];
+  const playIntro = () => {
+    if (!pleco || !face || view !== "menu" || pleco.hidden) return;
+    const timers = [];
+    intro = { timers };
+    const at = (tick, fn) => timers.push(setTimeout(fn, tick * TICK));
+    if (calm) {
+      face.dataset.m = "open";
+      pleco.classList.add("risen", "named");
+      return at(24, show);
+    }
+    pleco.getBoundingClientRect(); // lay out the start, below the screen, before it moves
+    requestAnimationFrame(() => pleco.classList.add("risen"));
+    CHOMP.forEach((m, n) => at(7 + n, () => { face.dataset.m = m; }));
+    at(8, () => pleco.classList.add("named"));
+    at(30, show); // pureko moves on at 18; the page holds it longer, to be looked at
+  };
+
+  const start = scan();
+  if (pleco && face) {
+    for (const [key, frame] of frames) frame.hidden = key !== "intro";
+    face.dataset.m = "shut";
+  }
+  whenSeen(document.querySelector(".stage"), () => {
+    start?.();
+    playIntro();
+  });
+}
+
+/* Runs `go` once, when `el` is well inside the viewport and done with its own entrance (at once
+   without an observer). */
+function whenSeen(el, go) {
+  if (!el || !("IntersectionObserver" in window)) return go();
+  const seen = new IntersectionObserver((entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    seen.disconnect();
+    const entrance = el.getAnimations?.() ?? [];
+    Promise.allSettled(entrance.map((a) => a.finished)).then(() => setTimeout(go, 200));
+  }, { threshold: 0.35 });
+  seen.observe(el);
 }
 
 /* While pureko looks, each line of its menu shows a spinner, then the size found so far, then the
-   total. The demo plays that once, from what index.html shows as the result. */
+   total. The demo plays that once, from what index.html shows as the result: scan() readies the
+   fields and returns the function that starts it. */
 function scan() {
   const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
   const fields = [...document.querySelectorAll("[data-scan]")];
@@ -155,18 +210,10 @@ function scan() {
   };
 
   for (const f of fields) put(f, `${SPIN[0]} looking`, "c");
-  const go = () => {
+  return () => {
     start = performance.now();
     timer = setInterval(step, 80);
   };
-  const stage = document.querySelector(".stage");
-  if (!stage || !("IntersectionObserver" in window)) return go();
-  const seen = new IntersectionObserver((entries) => {
-    if (!entries.some((e) => e.isIntersecting)) return;
-    seen.disconnect();
-    setTimeout(go, 500);
-  }, { threshold: 0.35 });
-  seen.observe(stage);
 }
 
 /* ---- reveals --------------------------------------------------------------------------------- */

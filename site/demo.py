@@ -16,6 +16,7 @@ import unicodedata
 
 W, H = 100, 24
 INDEX = pathlib.Path(__file__).parent / "public" / "index.html"
+LOGO = pathlib.Path(__file__).parent.parent / "src" / "logo.rs"
 
 
 def width(text):
@@ -215,6 +216,62 @@ def diy():
     return screen(rows)
 
 
+# ---- the intro --------------------------------------------------------------------------------
+# The pleco's three faces come from src/logo.rs, so the site and the binary never drift apart.
+
+QUAD = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"
+TAGLINE = "eats the junk off your disk"
+
+
+def faces():
+    src = LOGO.read_text()
+    out = {}
+    for name in ("OPEN", "HALF", "SHUT"):
+        body = re.search(rf"const {name}: Face = \[(.*?)\];", src, re.S)
+        if not body:
+            raise SystemExit(f"src/logo.rs has no {name} face")
+        out[name.lower()] = re.findall(r'\("(.*?)", "(.*?)"\)', body.group(1))
+    return out
+
+
+# the colour letters of logo.rs; "." is the terminal's own background and is left empty
+INK = {"c": "#f4ebdd", "o": "#f25a2c", "d": "#b8401c"}
+
+
+def face_paths(rows):
+    """Coloured quadrant cells to one SVG path per colour. A cell is 2 units wide and 4 tall (each
+    quadrant 1 by 2), so the 40 by 20 cell face is a square 80 by 80 viewBox, whatever the font."""
+    d = {k: [] for k in INK}
+    for r, (glyphs, colours) in enumerate(rows):
+        for half in (0, 1):
+            px = []
+            for c, ch in enumerate(glyphs):
+                fg, bg = colours[2 * c], colours[2 * c + 1]
+                bits = QUAD.index(ch)
+                px += [fg if bits >> (2 * half + side) & 1 else bg for side in (0, 1)]
+            x = 0
+            while x < len(px):
+                start, k = x, px[x]
+                while x < len(px) and px[x] == k:
+                    x += 1
+                if k in d:
+                    d[k].append(f"M{start} {4 * r + 2 * half}h{x - start}v2h-{x - start}z")
+    return "".join(f'<path fill="{INK[k]}" d="{"".join(v)}"/>' for k, v in d.items() if v)
+
+
+def intro():
+    """At 100x24 the name sits beside the face, as pureko draws it on a short terminal."""
+    x = (W - 40 - 3 - len(TAGLINE)) // 2
+    rows = {
+        11: line((x + 43, "ko name", " pureko "), (x + 51, "o name", " プレコ")),
+        12: line((x + 43, "d name", TAGLINE)),
+    }
+    paths = "".join(f'<g class="m-{k}">{face_paths(v)}</g>' for k, v in faces().items())
+    svg = (f'<svg class="face" viewBox="0 0 80 80" shape-rendering="crispEdges" '
+           f'aria-hidden="true" data-m="shut">{paths}</svg>')
+    return svg, screen(rows)
+
+
 # ---- to HTML ----------------------------------------------------------------------------------
 
 def cells(text):
@@ -251,7 +308,8 @@ FRAMES = [(f"menu-{n}", menu(n)) for n in range(4)] + [("dev", dev()), ("junk", 
 
 
 def build():
-    blocks = []
+    svg, rows = intro()
+    blocks = [f'<pre class="frame intro" data-frame="intro" hidden>{svg}' + "".join(render_line(r) for r in rows) + "</pre>"]
     for name, rows in FRAMES:
         hidden = "" if name == "menu-0" else " hidden"
         blocks.append(f'<pre class="frame" data-frame="{name}"{hidden}>' + "".join(render_line(r) for r in rows) + "</pre>")
