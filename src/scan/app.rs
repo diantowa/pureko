@@ -1,9 +1,10 @@
-//! Per-app caches: `~/Library/Caches/*`, `~/Library/Logs`, and the Chromium/Electron cache
-//! folders that apps like VS Code, Cursor and Antigravity keep in Application Support.
+//! Per-app caches: one folder per app (`~/Library/Caches/*` on a Mac), the apps' logs, and the
+//! Chromium/Electron cache folders that apps like VS Code, Cursor and Antigravity keep with
+//! their data. Where each lives comes from `platform`.
 
-use super::Ctx;
-use super::cache::OWNED_LIBRARY_CACHES;
-use crate::model::{Action, Category, Item};
+use super::{Ctx, is_real_dir};
+use crate::model::{Action, Category, Item, home_rel};
+use crate::platform::{APP_CACHES, APP_DATA, APP_LOGS, OWNED_APP_CACHES, SYSTEM_PREFIX};
 use std::fs;
 use std::path::Path;
 
@@ -21,27 +22,33 @@ const ELECTRON_CACHES: &[&str] = &[
 ];
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
-    let lib = ctx.home.join("Library");
     let mut items = Vec::new();
 
-    for (name, path) in subdirs(&lib.join("Caches")) {
-        // Apple's own caches are managed by the OS; ours are handled by the cache scanner.
-        if name.starts_with("com.apple.") || OWNED_LIBRARY_CACHES.contains(&name.as_str()) {
-            continue;
+    for rel in APP_CACHES {
+        for (name, path) in subdirs(&ctx.home.join(rel)) {
+            // The system's own caches are managed by the OS; ours are handled by the cache scanner.
+            if name.starts_with(SYSTEM_PREFIX) || OWNED_APP_CACHES.contains(&name.as_str()) {
+                continue;
+            }
+            items.push(Item::new(Category::App, name, path, Action::Remove).with_detail(home_rel(rel)));
         }
-        items.push(Item::new(Category::App, name, path, Action::Remove).with_detail("~/Library/Caches"));
     }
 
-    let logs = lib.join("Logs");
-    if logs.is_dir() {
-        items.push(Item::new(Category::App, "Logs", logs, Action::Empty).with_detail("~/Library/Logs"));
+    for rel in APP_LOGS {
+        let logs = ctx.home.join(rel);
+        if logs.is_dir() {
+            items.push(Item::new(Category::App, "Logs", logs, Action::Empty).with_detail(home_rel(rel)));
+        }
     }
 
-    for (app, app_dir) in subdirs(&lib.join("Application Support")) {
-        for cache in ELECTRON_CACHES {
-            let path = app_dir.join(cache);
-            if is_real_dir(&path) {
-                items.push(Item::new(Category::App, format!("{app} · {cache}"), path, Action::Remove).with_detail("Application Support"));
+    for rel in APP_DATA {
+        let data = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+        for (app, app_dir) in subdirs(&ctx.home.join(rel)) {
+            for cache in ELECTRON_CACHES {
+                let path = app_dir.join(cache);
+                if is_real_dir(&path) {
+                    items.push(Item::new(Category::App, format!("{app} · {cache}"), path, Action::Remove).with_detail(data));
+                }
             }
         }
     }
@@ -56,8 +63,4 @@ fn subdirs(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .collect()
-}
-
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }

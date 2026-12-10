@@ -36,7 +36,7 @@ tildify() {
 }
 
 main() {
-  [ "$(uname -s)" = Darwin ] || fail "pureko is for macOS only"
+  [ "$(uname -s)" = Darwin ] || fail "this script is for macOS; on Windows, run in PowerShell: irm https://pureko.diantowa.com/install.ps1 | iex (Linux and WSL aren't supported yet)"
   [ "$(id -u)" != 0 ] || fail "run this as yourself, not with sudo: pureko lives in your home folder"
   [ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "HOME isn't set to your home folder"
   need curl; need tar; need shasum; need uname; need mktemp

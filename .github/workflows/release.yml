@@ -1,6 +1,11 @@
-# Push a tag like v0.2.0: builds one universal binary (Apple silicon and Intel), signs its
-# provenance (anyone can check it with `gh attestation verify`), and publishes the release
-# with its notes from CHANGELOG.md. crates.io stays a manual `cargo publish`.
+# Push a tag like v0.2.0: builds one universal macOS binary (Apple silicon and Intel) and one
+# Windows binary each for x64 and ARM64, signs their provenance (anyone can check it with
+# `gh attestation verify`), and publishes the release with its notes from CHANGELOG.md.
+# crates.io stays a manual `cargo publish`.
+#
+# The release is made as a draft and published only once every build is in it, so the
+# installers never see a release with a binary missing. Then the Scoop manifest in bucket/ is
+# pointed at it, with a commit to main.
 name: release
 
 on:
@@ -11,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  macos:
     runs-on: macos-latest
     permissions:
       contents: write
@@ -42,11 +47,87 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: pureko-${{ github.ref_name }}-macos.tar.gz
-      - name: Publish the release
+      - name: Start the release as a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v v="$version" '$0 ~ "^## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --title "pureko $GITHUB_REF_NAME" --notes-file notes.md \
+          gh release create "$GITHUB_REF_NAME" --draft --title "pureko $GITHUB_REF_NAME" --notes-file notes.md \
             "pureko-$GITHUB_REF_NAME-macos.tar.gz" "pureko-$GITHUB_REF_NAME-macos.tar.gz.sha256"
+
+  windows:
+    needs: macos
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, arch: x64 }
+          - { target: aarch64-pc-windows-msvc, arch: arm64 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      ASSET: pureko-${{ github.ref_name }}-windows-${{ matrix.arch }}.zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      # The x64 runner can run the x64 tests only; ARM64 is cross-built.
+      - if: matrix.arch == 'x64'
+        run: cargo test --locked
+      - name: Build
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/pureko.exe README.md LICENSE dist/
+          (cd dist && 7z a -tzip "../$ASSET" pureko.exe README.md LICENSE)
+          sha256sum "$ASSET" | sed 's/ \*/  /' > "$ASSET.sha256"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.ASSET }}
+      - name: Add to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" --repo "$GITHUB_REPOSITORY"
+
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+      # The Scoop bucket is this repository's bucket/ folder, read from main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Point the Scoop manifest at this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern '*-windows-*.zip.sha256' --dir sums
+          hash() { cut -d' ' -f1 "sums/pureko-$GITHUB_REF_NAME-windows-$1.zip.sha256"; }
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/pureko-$GITHUB_REF_NAME-windows"
+          jq --indent 4 --arg v "${GITHUB_REF_NAME#v}" --arg base "$base" --arg x64 "$(hash x64)" --arg arm64 "$(hash arm64)" '
+            .version = $v
+            | .architecture["64bit"] = {url: "\($base)-x64.zip", hash: $x64}
+            | .architecture.arm64 = {url: "\($base)-arm64.zip", hash: $arm64}
+          ' bucket/pureko.json > bucket/pureko.json.new
+          mv bucket/pureko.json.new bucket/pureko.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/pureko.json
+          git commit -m "scoop: pureko $GITHUB_REF_NAME"
+          git push origin main

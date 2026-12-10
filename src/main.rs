@@ -1,4 +1,4 @@
-//! pureko (プレコ, the pleco / ikan sapu-sapu): eats the junk off a macOS dev machine's disk.
+//! pureko (プレコ, the pleco / ikan sapu-sapu): eats the junk off a dev machine's disk.
 
 mod clean;
 mod diy;
@@ -6,13 +6,13 @@ mod guard;
 mod history;
 mod menu;
 mod model;
+mod platform;
 mod scan;
 mod size;
 mod skill;
 #[cfg(test)]
 mod testing;
 mod trace;
-mod trash;
 mod ui;
 mod uninstall;
 
@@ -29,12 +29,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ui::Exit;
 
-/// Frees disk space on your Mac.
+/// Frees disk space on your computer.
 ///
 /// Run it with no options: pick what to free up from the first screen. Look around freely
 /// (press ? for help); nothing is deleted until you confirm.
 #[derive(Parser)]
-#[command(name = "pureko", version, after_help = EXAMPLES)]
+#[command(name = "pureko", version, after_help = platform::TEXT.examples)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -68,7 +68,7 @@ struct Cli {
 enum Cmd {
     /// Old build files from projects you left alone.
     Dev,
-    /// Caches, system and browser leftovers, the Trash, old installers.
+    /// Caches, system and browser leftovers, the Trash or Recycle Bin, old installers.
     Junk,
     /// Remove apps and what they leave behind.
     Uninstall,
@@ -77,7 +77,7 @@ enum Cmd {
         /// Where to start. Default: your home folder.
         dir: Option<PathBuf>,
     },
-    /// Everything an app, or what is left of one, keeps on this Mac.
+    /// Everything an app, or what is left of one, keeps on this Mac (macOS only for now).
     Trace {
         /// An app name ("Zoom"), a bundle id (us.zoom.xos) or a path to an .app.
         query: String,
@@ -85,7 +85,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Move these to the Trash: paths, or targets from trace.
+    /// Move these to the Trash or Recycle Bin: paths, or targets from trace.
     Trash {
         #[arg(required = true, value_name = "TARGET")]
         targets: Vec<String>,
@@ -112,18 +112,11 @@ enum Cmd {
 const DEV: [Category; 1] = [Category::Dev];
 const JUNK: [Category; 6] = [Category::Cache, Category::App, Category::System, Category::Browser, Category::Trash, Category::Installers];
 
-const EXAMPLES: &str = "\
-Examples:
-  pureko                 start here: pick what to free up
-  pureko dev -n          list old build files, delete nothing
-  pureko junk -y -j 4    clean caches and leftovers, 4 at a time, no questions
-  pureko uninstall       remove apps with their leftovers
-  pureko diy ~/Movies    browse a folder and pick what goes yourself
-  pureko trace zoom      everything Zoom keeps on this Mac
-  pureko trash ~/Library/Caches/us.zoom.xos --yes
-  pureko skill           set up the skill for your AI agents
-
-Categories for -o: dev, cache, app, system, browser, trash, installers";
+/// Uninstalling and tracing apps only exist on a Mac so far.
+fn no_apps_yet(what: &str) -> Result<()> {
+    anyhow::ensure!(platform::HAS_APPS, "`pureko {what}` is not on {} yet", platform::TEXT.os);
+    Ok(())
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -153,34 +146,20 @@ struct Env {
     interactive: bool,
 }
 
-/// The home folder every rule is measured from, checked first: pureko runs as you, never as
-/// root (it asks for a password itself, only for root-owned crash reports), and HOME must be a
-/// real folder you own, so a doctored HOME can't widen what may be deleted.
-fn home() -> Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let uid = clean::uid().context("can't tell which user this is")?;
-    anyhow::ensure!(uid != 0, "pureko doesn't run as root: run it as yourself, it asks for a password when it needs one");
-    let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    anyhow::ensure!(home.is_absolute() && home != Path::new("/"), "HOME must be your home folder, not {}", home.display());
-    let meta = std::fs::metadata(&home).with_context(|| format!("can't open HOME ({})", home.display()))?;
-    anyhow::ensure!(meta.is_dir() && meta.uid() == uid, "HOME ({}) is not a folder you own", home.display());
-    Ok(home)
-}
-
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let home = home()?;
+    let home = platform::home()?;
     if let Some(Cmd::Skill { remove }) = &cli.cmd {
         return skill::run(&home, *remove);
     }
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
-    let user_dir = scan::user_dir();
+    let user_dir = platform::user_dir();
     let ctx = Arc::new(scan::Ctx {
         home: home.clone(),
         roots,
         min_idle: Duration::from_secs(cli.min_idle * 86_400),
         user_dir: user_dir.clone(),
-        procs: scan::processes(),
+        procs: platform::processes(),
     });
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env = Env { cli, home, user_dir, ctx, interactive };
@@ -190,16 +169,18 @@ fn run() -> Result<()> {
         Some(Cmd::Dev) => env.clean(&env.categories(&DEV), None, false)?,
         Some(Cmd::Junk) => env.clean(&env.categories(&JUNK), None, false)?,
         Some(Cmd::Uninstall) => {
+            no_apps_yet("uninstall")?;
             env.need_screen(screens)?;
             env.uninstall(false)?
         }
         Some(Cmd::Diy { dir }) => {
             env.need_screen(screens)?;
-            let start = dir.clone().unwrap_or_else(|| env.home.clone());
-            let start = start.canonicalize().with_context(|| format!("can't open {}", start.display()))?;
+            let start = dir.as_ref().map_or_else(|| env.home.clone(), |d| trace::expand(&d.to_string_lossy(), &env.home));
+            let start = platform::canonicalize(&start).with_context(|| format!("can't open {}", start.display()))?;
             env.diy(&start, false)?
         }
         Some(Cmd::Trace { query, json }) => {
+            no_apps_yet("trace")?;
             let who = trace::resolve(query, &env.home)?;
             let traces = trace::all(&who, &env.home, env.ctx.procs.as_deref());
             if *json {
@@ -237,7 +218,7 @@ impl Env {
     }
 
     fn free(&self) -> Option<u64> {
-        size::free_space(&self.home)
+        platform::free_space(&self.home)
     }
 
     /// The first screen. Both scans start right away, so their sizes are there when you look.
@@ -313,7 +294,7 @@ impl Env {
     }
 
     fn uninstall(&self, back: bool) -> Result<Flow> {
-        match uninstall::choose(&self.home, scan::processes(), self.free(), back)? {
+        match uninstall::choose(&self.home, platform::processes(), self.free(), back)? {
             Exit::Done(items) => self.execute(items, &[]).map(|()| Flow::Finished),
             Exit::Back => Ok(Flow::Back),
             Exit::Quit => Ok(Flow::Quit),
@@ -342,8 +323,8 @@ impl Env {
             }
         };
         let verb = match fate {
-            ui::Fate::Trash => "Move to the Trash",
-            ui::Fate::Delete => "Delete for good",
+            ui::Fate::Trash => format!("Move to the {}", platform::TEXT.trash),
+            ui::Fate::Delete => "Delete for good".to_string(),
         };
         let bytes: u64 = items.iter().map(|i| i.bytes).sum();
         println!("{verb}: {} {}, {}", items.len(), ui::plural(items.len(), "item"), human(bytes));
@@ -412,8 +393,9 @@ impl Env {
         let done = count - failures;
         if chosen.iter().all(|i| matches!(i.action, Action::Trash)) {
             let bytes: u64 = chosen.iter().map(|i| i.bytes).sum();
-            println!("Moved {done}/{count} items ({}) to the Trash.", human(bytes));
-            println!("They still take space until you empty the Trash: `pureko junk` does it, or put them back from Finder.");
+            let (trash, files) = (platform::TEXT.trash, platform::TEXT.files);
+            println!("Moved {done}/{count} items ({}) to the {trash}.", human(bytes));
+            println!("They still take space until you empty the {trash}: `pureko junk` does it, or put them back from {files}.");
         } else {
             match (before, self.free()) {
                 (Some(b), Some(a)) => {

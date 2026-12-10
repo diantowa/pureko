@@ -1,8 +1,8 @@
 # cargo deny check: run in CI on every push (.github/workflows/ci.yml).
 
 [graph]
-# pureko builds for macOS only: Windows-only crates in the lockfile don't count.
-targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+# The systems pureko ships for: crates only other systems pull in don't count.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
 
 [advisories]
 # Any RustSec advisory (vulnerable, unmaintained, yanked) fails the build.

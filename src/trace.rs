@@ -368,8 +368,8 @@ fn json(s: &str) -> String {
 }
 
 /// `~/x` → `/Users/you/x`; the shell doesn't expand it inside quotes, agents quote paths.
-fn expand(target: &str, home: &Path) -> PathBuf {
-    match target.strip_prefix("~/") {
+pub fn expand(target: &str, home: &Path) -> PathBuf {
+    match target.strip_prefix("~/").or_else(|| target.strip_prefix("~\\")) {
         Some(rest) => home.join(rest),
         None if target == "~" => home.to_path_buf(),
         None => PathBuf::from(target),

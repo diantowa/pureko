@@ -55,7 +55,11 @@ pub fn draw_fate(f: &mut Frame, title: &str, list: Vec<Line<'static>>, total: &s
         );
     }
     text.push(Line::default());
-    text.push(Line::from(vec!["  t ".bold().black().on_cyan(), "  Move to the Trash".bold(), "    you can still put it back".dark_gray()]));
+    text.push(Line::from(vec![
+        "  t ".bold().black().on_cyan(),
+        format!("  Move to the {}", crate::platform::TEXT.trash).bold(),
+        "    you can still put it back".dark_gray(),
+    ]));
     text.push(Line::from(vec![
         "  x ".bold().white().on_red(),
         "  Delete for good  ".bold(),
@@ -416,8 +420,10 @@ fn draw(f: &mut Frame, app: &App) {
 
     let (count, bytes, approx, unknown) = app.selection();
     let frees = match (bytes, unknown) {
-        (0, true) => "empties the Trash".to_string(),
-        (_, true) => format!("frees {}{} and empties the Trash", if approx { "up to " } else { "" }, human(bytes)),
+        (0, true) => format!("empties the {}", crate::platform::TEXT.trash),
+        (_, true) => {
+            format!("frees {}{} and empties the {}", if approx { "up to " } else { "" }, human(bytes), crate::platform::TEXT.trash)
+        }
         _ => format!("frees {}{}", if approx { "up to " } else { "" }, human(bytes)),
     };
     let status = if app.confirming {
