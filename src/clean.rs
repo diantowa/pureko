@@ -3,7 +3,7 @@
 use crate::guard::Guard;
 use crate::history::History;
 use crate::model::{Action, Item};
-use crate::trash::move_to_trash;
+use crate::platform::{self, move_to_trash};
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::fs;
@@ -58,36 +58,18 @@ fn apply(item: &Item, guard: &Guard) -> Result<()> {
         }
         Action::Trash => {
             guard.check_pick(&item.path)?;
-            unload(&item.path);
+            platform::stop_login_item(&item.path);
             move_to_trash(&item.path)
         }
         Action::RemovePicked => {
             guard.check_pick(&item.path)?;
-            unload(&item.path);
+            platform::stop_login_item(&item.path);
             remove(&item.path)
         }
-        Action::Forget(bundle_id) => {
-            let out = Command::new("/usr/bin/tccutil")
-                .args(["reset", "All", bundle_id])
-                .stdin(Stdio::null())
-                .output()
-                .context("cannot start tccutil")?;
-            ensure!(out.status.success(), "tccutil failed: {}", reason(&out.stderr));
-            Ok(())
-        }
+        Action::Forget(bundle_id) => platform::forget_permissions(bundle_id),
         Action::AdminEmpty => {
             guard.check_contents(&item.path)?;
-            // sudo asks on /dev/tty, so capturing the output still shows the password prompt.
-            // `find` never follows symlinks (-P is the default) and -delete works depth-first.
-            let out = Command::new("/usr/bin/sudo")
-                .args(["/usr/bin/find", "-P"])
-                .arg(&item.path)
-                .args(["-mindepth", "1", "-delete"])
-                .stdin(Stdio::null())
-                .output()
-                .context("cannot start sudo")?;
-            ensure!(out.status.success(), "sudo failed: {}", reason(&out.stderr));
-            Ok(())
+            platform::admin_empty(&item.path)
         }
         Action::Run { program, args } => {
             // Captured, so the tool's own chatter never lands in pureko's screen.
@@ -109,24 +91,6 @@ pub fn reason(stderr: &[u8]) -> String {
         .find(|l| l.to_ascii_lowercase().contains("error"))
         .or(lines.last())
         .map_or_else(|| "no error output".to_string(), |l| (*l).to_string())
-}
-
-/// A login item's plist in ~/Library/LaunchAgents: stop the job first, or it keeps running
-/// (and may put its app's files back) until the next logout.
-fn unload(path: &Path) {
-    let agent = path.parent().and_then(Path::file_name).is_some_and(|n| n == "LaunchAgents");
-    if !agent || path.extension().is_none_or(|e| e != "plist") {
-        return;
-    }
-    let Some(uid) = uid() else { return };
-    // Fails harmlessly when the job isn't loaded.
-    let _ = Command::new("/bin/launchctl").arg("bootout").arg(format!("gui/{uid}")).arg(path).stdin(Stdio::null()).output();
-}
-
-/// Who pureko runs as (`id -u`); `None` if that can't be told.
-pub fn uid() -> Option<u32> {
-    let out = Command::new("/usr/bin/id").arg("-u").stdin(Stdio::null()).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 /// `remove_dir_all` does not follow symlinks, so a link inside is removed, not its target.

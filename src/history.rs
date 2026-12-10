@@ -1,6 +1,6 @@
 //! What pureko removed, one line each, so you can always see what a run took away: yours, a
-//! script's or an agent's. Kept in ~/Library/Application Support/pureko, which pureko itself
-//! refuses to delete (see `guard`).
+//! script's or an agent's. Kept in `platform::data_dir` (~/Library/Application Support/pureko on a
+//! Mac), which pureko itself refuses to delete (see `guard`).
 
 use crate::model::{Action, Item, printable};
 use std::fs::{self, File, OpenOptions};
@@ -20,7 +20,7 @@ pub struct History {
 
 impl History {
     pub fn dir(home: &Path) -> PathBuf {
-        home.join("Library/Application Support/pureko")
+        crate::platform::data_dir(home)
     }
 
     /// Never fails: a history that can't be written must not stop a cleanup the user asked for.

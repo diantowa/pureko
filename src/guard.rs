@@ -1,20 +1,10 @@
-//! Last line of defence before anything is deleted, whatever the scanners produced.
+//! Last line of defence before anything is deleted, whatever the scanners produced. What is off
+//! limits on this system comes from `platform`; the rules for applying it are the same everywhere.
 
+use crate::platform::{self, NEVER, PROTECTED};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-
-/// Folders of your home that macOS itself expects: what is inside may go, never the folder.
-const KEEP: [&str; 10] =
-    ["Library", "Applications", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public", ".Trash"];
-/// Never deleted by pureko, not even by hand: keys and passwords, and pureko's own record of
-/// what it removed (a tool that erases its own tracks is a tool for covering tracks).
-const NEVER: [(&str, &str); 4] = [
-    (".ssh", "holds your keys and passwords"),
-    (".gnupg", "holds your keys and passwords"),
-    ("Library/Keychains", "holds your keys and passwords"),
-    ("Library/Application Support/pureko", "is pureko's history of what it removed"),
-];
 
 pub struct Guard {
     home: PathBuf,
@@ -23,16 +13,13 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// Deletion is only allowed below `home`, the per-user temp root and `/Library/Logs`.
+    /// Deletion is only allowed below `home`, the per-user temp root and the system's few
+    /// extra places (`/Library/Logs` on a Mac).
     pub fn new(home: &Path, user_dir: Option<&Path>) -> Self {
         let mut roots = vec![home.to_path_buf()];
         roots.extend(user_dir.map(Path::to_path_buf));
-        roots.push(PathBuf::from("/Library/Logs"));
-        let protected = [".config", ".dot", ".dotfiles", "Documents", "Desktop", "Library/Mail"]
-            .into_iter()
-            .chain(NEVER.iter().map(|(p, _)| *p))
-            .map(|p| home.join(p))
-            .collect();
+        roots.extend(platform::extra_roots());
+        let protected = PROTECTED.into_iter().chain(NEVER.iter().map(|(p, _)| *p)).map(|p| home.join(p)).collect();
         Self { home: home.to_path_buf(), roots, protected }
     }
 
@@ -48,23 +35,23 @@ impl Guard {
     }
 
     /// A path the user picked by hand (do it yourself, uninstall). Wider than `check`: the
-    /// user decided, so anything in the home folder may go except what macOS and your keys
-    /// depend on. Plus an app bundle straight inside /Applications.
+    /// user decided, so anything in the home folder may go except what the system and your keys
+    /// depend on. Plus an installed app (a bundle straight inside /Applications on a Mac).
     pub fn check_pick(&self, path: &Path) -> Result<()> {
         ensure!(path.is_absolute(), "not an absolute path");
         ensure!(!path.components().any(|c| c == Component::ParentDir), "path contains `..`");
-        if path.parent() == Some(Path::new("/Applications")) && path.extension().is_some_and(|e| e == "app") {
+        if platform::is_app_bundle(path) {
             let meta = fs::symlink_metadata(path).with_context(|| format!("cannot stat {}", path.display()))?;
             ensure!(!meta.file_type().is_symlink(), "{} is a symlink", path.display());
             return Ok(());
         }
         let rel = path.strip_prefix(&self.home).map_err(|_| anyhow!("it is outside your home folder"))?;
         let parts: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
-        match parts.as_slice() {
-            [] => bail!("that is your whole home folder"),
-            [one] if KEEP.contains(one) => bail!("macOS needs the ~/{one} folder itself; pick what is inside"),
-            ["Library", one] => bail!("~/Library/{one} holds data for every app; pick what is inside"),
-            _ => {}
+        if parts.is_empty() {
+            bail!("that is your whole home folder");
+        }
+        if let Some(why) = platform::too_broad(&parts) {
+            bail!(why);
         }
         if let Some((place, why)) = NEVER.iter().find(|(p, _)| rel.starts_with(p) || Path::new(p).starts_with(rel)) {
             bail!("~/{place} {why}");

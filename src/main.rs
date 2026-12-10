@@ -6,13 +6,13 @@ mod guard;
 mod history;
 mod menu;
 mod model;
+mod platform;
 mod scan;
 mod size;
 mod skill;
 #[cfg(test)]
 mod testing;
 mod trace;
-mod trash;
 mod ui;
 mod uninstall;
 
@@ -153,34 +153,20 @@ struct Env {
     interactive: bool,
 }
 
-/// The home folder every rule is measured from, checked first: pureko runs as you, never as
-/// root (it asks for a password itself, only for root-owned crash reports), and HOME must be a
-/// real folder you own, so a doctored HOME can't widen what may be deleted.
-fn home() -> Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let uid = clean::uid().context("can't tell which user this is")?;
-    anyhow::ensure!(uid != 0, "pureko doesn't run as root: run it as yourself, it asks for a password when it needs one");
-    let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    anyhow::ensure!(home.is_absolute() && home != Path::new("/"), "HOME must be your home folder, not {}", home.display());
-    let meta = std::fs::metadata(&home).with_context(|| format!("can't open HOME ({})", home.display()))?;
-    anyhow::ensure!(meta.is_dir() && meta.uid() == uid, "HOME ({}) is not a folder you own", home.display());
-    Ok(home)
-}
-
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let home = home()?;
+    let home = platform::home()?;
     if let Some(Cmd::Skill { remove }) = &cli.cmd {
         return skill::run(&home, *remove);
     }
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
-    let user_dir = scan::user_dir();
+    let user_dir = platform::user_dir();
     let ctx = Arc::new(scan::Ctx {
         home: home.clone(),
         roots,
         min_idle: Duration::from_secs(cli.min_idle * 86_400),
         user_dir: user_dir.clone(),
-        procs: scan::processes(),
+        procs: platform::processes(),
     });
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env = Env { cli, home, user_dir, ctx, interactive };
@@ -237,7 +223,7 @@ impl Env {
     }
 
     fn free(&self) -> Option<u64> {
-        size::free_space(&self.home)
+        platform::free_space(&self.home)
     }
 
     /// The first screen. Both scans start right away, so their sizes are there when you look.
@@ -313,7 +299,7 @@ impl Env {
     }
 
     fn uninstall(&self, back: bool) -> Result<Flow> {
-        match uninstall::choose(&self.home, scan::processes(), self.free(), back)? {
+        match uninstall::choose(&self.home, platform::processes(), self.free(), back)? {
             Exit::Done(items) => self.execute(items, &[]).map(|()| Flow::Finished),
             Exit::Back => Ok(Flow::Back),
             Exit::Quit => Ok(Flow::Quit),

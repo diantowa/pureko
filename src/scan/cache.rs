@@ -1,50 +1,16 @@
-//! Package-manager download caches. Where the tool has its own clean command we use it:
-//! it knows its locks, read-only files (Go) and which store entries are still referenced (pnpm).
+//! Package-manager download caches (where each lives: `platform::CACHE_SPECS`). Where the tool
+//! has its own clean command we use it: it knows its locks, read-only files (Go) and which store
+//! entries are still referenced (pnpm).
 
 use super::{Ctx, on_path};
 use crate::model::{Action, Category, Item};
+use crate::platform::{CACHE_SPECS, Tool};
 use rayon::prelude::*;
 use std::process::{Command, Stdio};
 
-struct Tool {
-    program: &'static str,
-    clean: &'static [&'static str],
-    /// A cheap command that must succeed, so a broken shim is caught before cleaning.
-    probe: &'static [&'static str],
-}
-
-struct Spec {
-    label: &'static str,
-    /// Relative to $HOME.
-    path: &'static str,
-    tool: Option<Tool>,
-}
-
-const fn tool(program: &'static str, clean: &'static [&'static str], probe: &'static [&'static str]) -> Option<Tool> {
-    Some(Tool { program, clean, probe })
-}
-
-const SPECS: &[Spec] = &[
-    Spec { label: "bun install cache", path: ".bun/install/cache", tool: None },
-    Spec { label: "npm cache", path: ".npm/_cacache", tool: None },
-    Spec { label: "pnpm store (unreferenced)", path: "Library/pnpm/store", tool: tool("pnpm", &["store", "prune"], &["--version"]) },
-    Spec { label: "Yarn cache", path: "Library/Caches/Yarn", tool: None },
-    Spec { label: "uv cache", path: ".cache/uv", tool: tool("uv", &["cache", "clean"], &["--version"]) },
-    Spec { label: "pip cache", path: "Library/Caches/pip", tool: None },
-    Spec { label: "Cargo registry cache", path: ".cargo/registry/cache", tool: None },
-    Spec { label: "Cargo registry sources", path: ".cargo/registry/src", tool: None },
-    Spec { label: "Cargo git checkouts", path: ".cargo/git/checkouts", tool: None },
-    Spec { label: "Go module cache", path: "go/pkg/mod", tool: tool("go", &["clean", "-modcache"], &["version"]) },
-    Spec { label: "Go build cache", path: "Library/Caches/go-build", tool: tool("go", &["clean", "-cache"], &["version"]) },
-    Spec { label: "Homebrew downloads", path: "Library/Caches/Homebrew", tool: None },
-];
-
-/// `~/Library/Caches` children handled here, so the app scanner skips them.
-pub const OWNED_LIBRARY_CACHES: &[&str] = &["Yarn", "pip", "go-build", "Homebrew"];
-
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
     // In parallel: a probe like `pnpm --version` boots Node and takes about a second.
-    SPECS
+    CACHE_SPECS
         .par_iter()
         .filter_map(|spec| {
             let path = ctx.home.join(spec.path);

@@ -1,0 +1,19 @@
+//! Installers left in Downloads, the kinds this system uses.
+
+use super::{Ctx, age, children};
+use crate::model::{Action, Category, Item};
+use crate::platform::INSTALLER_EXTS;
+
+pub fn scan(ctx: &Ctx) -> Vec<Item> {
+    children(&ctx.home.join("Downloads"))
+        .into_iter()
+        .filter(|(_, path)| {
+            let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            ext.is_some_and(|e| INSTALLER_EXTS.contains(&e.as_str()))
+        })
+        .map(|(name, path)| {
+            let days = age(&path).map_or(0, |a| a.as_secs() / 86_400);
+            Item::new(Category::Installers, name, path, Action::Remove).with_detail(format!("~/Downloads · {days}d old"))
+        })
+        .collect()
+}
