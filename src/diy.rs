@@ -1,5 +1,5 @@
 //! Do it yourself: your folders, biggest first. Mark what you want gone, anywhere you like; at
-//! the end choose whether it goes to the Trash or is deleted for good. pureko doesn't decide
+//! the end choose whether it goes to the Trash (Recycle Bin) or is deleted for good. pureko doesn't decide
 //! what is junk here: it warns when a pick looks risky and the guard refuses what the system needs.
 
 use crate::guard::Guard;
@@ -83,8 +83,11 @@ impl Screen<'_> {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) => {
-                let why =
-                    if e.kind() == std::io::ErrorKind::PermissionDenied { "macOS doesn't let pureko look inside" } else { "can't open it" };
+                let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    "the system doesn't let pureko look inside"
+                } else {
+                    "can't open it"
+                };
                 self.flash = Some((why.to_string(), true));
                 return;
             }
@@ -336,7 +339,12 @@ fn draw(f: &mut Frame, s: &Screen<'_>) {
             (Ok(()), None) => lines.push(Line::from("Nothing here looks risky, but only you know if you still need it.").dark_gray()),
         }
         lines.push(
-            Line::from(if e.dir { "→ opens it to see what is inside · o shows it in Finder" } else { "o shows it in Finder" }).dark_gray(),
+            Line::from(format!(
+                "{}o shows it in {}",
+                if e.dir { "→ opens it to see what is inside · " } else { "" },
+                crate::platform::TEXT.files
+            ))
+            .dark_gray(),
         );
         let block = block.title(Line::from(format!(" {} ", e.name)).bold());
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), info);
@@ -364,7 +372,7 @@ fn draw(f: &mut Frame, s: &Screen<'_>) {
         "d".bold(),
         " done · ".dark_gray(),
         "o".bold(),
-        " Finder · ".dark_gray(),
+        format!(" {} · ", crate::platform::TEXT.files).dark_gray(),
         "q".bold(),
         if s.back { " back".dark_gray() } else { " quit".dark_gray() },
     ]);

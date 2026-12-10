@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub enum Progress<'a> {
     Start(&'a Item),
@@ -73,8 +73,11 @@ fn apply(item: &Item, guard: &Guard) -> Result<()> {
         }
         Action::Run { program, args } => {
             // Captured, so the tool's own chatter never lands in pureko's screen.
-            let out =
-                Command::new(program).args(*args).stdin(Stdio::null()).output().with_context(|| format!("cannot start `{program}`"))?;
+            let out = platform::command(program)
+                .args(*args)
+                .stdin(Stdio::null())
+                .output()
+                .with_context(|| format!("cannot start `{program}`"))?;
             ensure!(out.status.success(), "`{program} {}` failed: {}", args.join(" "), reason(&out.stderr));
             Ok(())
         }

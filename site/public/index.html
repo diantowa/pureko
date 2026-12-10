@@ -43,7 +43,14 @@
         <span class="label">Copy</span>
       </button>
     </div>
-    <p class="meta">macOS, Apple silicon and Intel. It checks the download, adds pureko to your PATH and sets up the skill for your AI agents. <a href="/install">Read the script</a> first, or use <code>cargo install pureko</code>.</p>
+    <p class="meta">macOS, Apple silicon and Intel. On Windows, in PowerShell:</p>
+    <div class="install">
+      <code id="install-cmd-win">irm https://pureko.diantowa.com/install.ps1 | iex</code>
+      <button class="btn primary" type="button" data-copy="install-cmd-win">
+        <span class="label">Copy</span>
+      </button>
+    </div>
+    <p class="meta">Each checks the download, adds pureko to your PATH and sets up the skill for your AI agents. Read <a href="/install">the script</a> or <a href="/install.ps1">the PowerShell one</a> first, or use <code>scoop install pureko</code> (after <code>scoop bucket add pureko https://github.com/diantowa/pureko</code>) or <code>cargo install pureko</code>.</p>
   </section>
 
   <figure class="term" aria-label="pureko's first screen, with sample numbers">

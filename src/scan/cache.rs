@@ -2,11 +2,11 @@
 //! has its own clean command we use it: it knows its locks, read-only files (Go) and which store
 //! entries are still referenced (pnpm).
 
-use super::{Ctx, on_path};
-use crate::model::{Action, Category, Item};
+use super::Ctx;
+use crate::model::{Action, Category, Item, home_rel};
 use crate::platform::{CACHE_SPECS, Tool};
 use rayon::prelude::*;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
     // In parallel: a probe like `pnpm --version` boots Node and takes about a second.
@@ -26,17 +26,17 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                     item
                 }
             };
-            Some(item.with_detail(format!("~/{}", spec.path)))
+            Some(item.with_detail(home_rel(spec.path)))
         })
         .collect()
 }
 
 /// `None` when the tool is usable, otherwise why it isn't.
 fn health(t: &Tool) -> Option<String> {
-    if !on_path(t.program) {
+    if crate::platform::find_program(t.program).is_none() {
         return Some(format!("{} is not installed", t.program));
     }
-    let ok = Command::new(t.program)
+    let ok = crate::platform::command(t.program)
         .args(t.probe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

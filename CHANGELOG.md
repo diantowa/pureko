@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Windows: the same caches, temp files, crash reports, shader caches, browser caches (Chrome,
+  Edge, Brave, Vivaldi, Firefox and more), old Squirrel and Scoop app versions, the Recycle Bin
+  and old installers, all in your own folders and without an administrator. Uninstall and
+  `trace` stay macOS only for now.
+- A Windows installer: `irm https://pureko.diantowa.com/install.ps1 | iex` checks the download
+  the same way, puts pureko in `~\.pureko\bin` and adds that to your user PATH.
+- Scoop: `scoop bucket add pureko https://github.com/diantowa/pureko`, then
+  `scoop install pureko`.
+- Releases now carry Windows builds for x64 and ARM64.
+
 ## 0.3.0
 
 - An installer: `curl -fsSL https://pureko.diantowa.com/install | sh` downloads the latest

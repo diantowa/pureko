@@ -3,16 +3,21 @@
 //! The rest of pureko asks here and never checks which system it runs on.
 //!
 //! Each system gets its own module, picked at compile time, so a build carries only its own
-//! system's code and dependencies. macOS is the one written so far; Linux borrows it for now
-//! (it builds and its tests run there), Windows comes next.
+//! system's code and dependencies. Linux borrows the macOS module for now (it builds and its
+//! tests run there).
 
 #[cfg(unix)]
 mod macos;
 #[cfg(unix)]
 pub use macos::*;
 
-#[cfg(not(unix))]
-compile_error!("pureko runs on macOS for now; Windows support is on its way");
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
+#[cfg(not(any(unix, windows)))]
+compile_error!("pureko runs on macOS and Windows");
 
 /// A package manager's download cache, by its place in the home folder.
 pub struct CacheSpec {
@@ -43,4 +48,23 @@ pub enum Zone {
     Risky(&'static str),
     /// The place says nothing; judge the path itself (a project, recently changed).
     Unknown,
+}
+
+/// The words this system uses, and what each scan means on it, for the screens.
+pub struct Text {
+    /// "macOS".
+    pub os: &'static str,
+    /// Where deleted files wait: "Trash".
+    pub trash: &'static str,
+    /// What shows a file: "Finder".
+    pub files: &'static str,
+    pub app: &'static str,
+    pub system: &'static str,
+    pub browser_title: &'static str,
+    pub browser_hint: &'static str,
+    pub browser: &'static str,
+    pub trash_about: &'static str,
+    pub installers: &'static str,
+    /// `pureko --help`'s examples.
+    pub examples: &'static str,
 }

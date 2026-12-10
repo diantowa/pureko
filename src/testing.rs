@@ -10,7 +10,7 @@ impl TempHome {
         let root = std::env::temp_dir().join(format!("pureko-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        Self(root.canonicalize().unwrap())
+        Self(crate::platform::canonicalize(&root).unwrap())
     }
 
     /// Creates `rel` (and its parents) as a file holding `bytes` bytes.

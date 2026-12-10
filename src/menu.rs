@@ -1,7 +1,8 @@
-//! The first screen: four ways in. The two scans start before it opens, so their sizes fill in
+//! The first screen: the ways in. The two scans start before it opens, so their sizes fill in
 //! while you read, and the screen you pick shows them at once.
 
 use crate::model::human;
+use crate::platform::{HAS_APPS, TEXT};
 use crate::scan::Stream;
 use crate::ui::{Exit, TICK, header, spinner};
 use anyhow::Result;
@@ -24,53 +25,68 @@ pub enum Mode {
 struct Entry {
     mode: Mode,
     title: &'static str,
-    hint: &'static str,
-    about: &'static str,
+    hint: String,
+    about: String,
 }
 
-const ENTRIES: [Entry; 4] = [
-    Entry {
-        mode: Mode::Dev,
-        title: "Dev junk",
-        hint: "old build files from projects you left alone",
-        about: "Compiled output inside projects nobody touched for 14 days: target, node_modules, .next and \
-                friends. Your code stays; the next build makes these again. Safe, so it is all selected.",
-    },
-    Entry {
-        mode: Mode::Junk,
-        title: "Caches",
-        hint: "app, system and browser leftovers, the Trash",
-        about: "Download caches of your dev tools, app caches and logs, old temp files and crash reports, \
-                leftover browser copies, the Trash and old installers. All of it comes back by itself when \
-                needed. Installers are listed, but only go if you select them.",
-    },
-    Entry {
-        mode: Mode::Uninstall,
-        title: "Uninstall",
-        hint: "remove apps and what they leave behind",
-        about: "Pick apps to remove. Each goes together with its settings, caches and data in your Library, \
-                so nothing is left behind. At the end you choose: to the Trash, or deleted for good.",
-    },
-    Entry {
-        mode: Mode::Diy,
-        title: "Do it yourself",
-        hint: "browse your folders, mark what goes · your call",
-        about: "Your folders, biggest first. Mark what you want gone: pureko warns you when a pick looks \
-                risky and refuses what macOS needs, but the call is yours. At the end you choose: to the \
-                Trash, or deleted for good.",
-    },
-];
+/// The ways in on this system: no Uninstall where pureko can't uninstall yet.
+fn entries() -> Vec<Entry> {
+    let trash = TEXT.trash;
+    let all = [
+        Entry {
+            mode: Mode::Dev,
+            title: "Dev junk",
+            hint: "old build files from projects you left alone".into(),
+            about: "Compiled output inside projects nobody touched for 14 days: target, node_modules, .next and \
+                    friends. Your code stays; the next build makes these again. Safe, so it is all selected."
+                .into(),
+        },
+        Entry {
+            mode: Mode::Junk,
+            title: "Caches",
+            hint: format!("app, system and browser leftovers, the {trash}"),
+            about: format!(
+                "Download caches of your dev tools, app caches and logs, old temp files and crash reports, \
+                 browser leftovers, the {trash} and old installers. All of it comes back by itself when \
+                 needed. Installers are listed, but only go if you select them."
+            ),
+        },
+        Entry {
+            mode: Mode::Uninstall,
+            title: "Uninstall",
+            hint: "remove apps and what they leave behind".into(),
+            about: format!(
+                "Pick apps to remove. Each goes together with its settings, caches and data in your Library, \
+                 so nothing is left behind. At the end you choose: to the {trash}, or deleted for good."
+            ),
+        },
+        Entry {
+            mode: Mode::Diy,
+            title: "Do it yourself",
+            hint: "browse your folders, mark what goes · your call".into(),
+            about: format!(
+                "Your folders, biggest first. Mark what you want gone: pureko warns you when a pick looks \
+                 risky and refuses what {} needs, but the call is yours. At the end you choose: to the \
+                 {trash}, or deleted for good.",
+                TEXT.os
+            ),
+        },
+    ];
+    all.into_iter().filter(|e| HAS_APPS || e.mode != Mode::Uninstall).collect()
+}
 
 /// `cursor` survives between visits, so coming back lands where you left.
 pub fn pick(dev: &mut Stream, junk: &mut Stream, free: Option<u64>, cursor: &mut usize) -> Result<Exit<Mode>> {
+    let entries = entries();
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, dev, junk, free, cursor);
+    let result = event_loop(&mut terminal, &entries, dev, junk, free, cursor);
     ratatui::restore();
     result
 }
 
 fn event_loop(
     terminal: &mut DefaultTerminal,
+    entries: &[Entry],
     dev: &mut Stream,
     junk: &mut Stream,
     free: Option<u64>,
@@ -80,7 +96,7 @@ fn event_loop(
     loop {
         dev.poll();
         junk.poll();
-        terminal.draw(|f| draw(f, dev, junk, free, *cursor, tick))?;
+        terminal.draw(|f| draw(f, entries, dev, junk, free, *cursor, tick))?;
         let wait = if dev.done() && junk.done() { Duration::from_secs(3600) } else { TICK };
         if !event::poll(wait)? {
             tick = tick.wrapping_add(1);
@@ -90,20 +106,20 @@ fn event_loop(
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        let last = ENTRIES.len() - 1;
+        let last = entries.len().saturating_sub(1);
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(Exit::Quit),
             KeyCode::Char('q') | KeyCode::Esc => return Ok(Exit::Quit),
             KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => *cursor = (*cursor + 1).min(last),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
-                if let Some(e) = ENTRIES.get(*cursor) {
+                if let Some(e) = entries.get(*cursor) {
                     return Ok(Exit::Done(e.mode));
                 }
             }
-            KeyCode::Char(c @ '1'..='4') => {
+            KeyCode::Char(c @ '1'..='9') => {
                 let n = c as usize - '1' as usize;
-                if let Some(e) = ENTRIES.get(n) {
+                if let Some(e) = entries.get(n) {
                     *cursor = n;
                     return Ok(Exit::Done(e.mode));
                 }
@@ -125,11 +141,11 @@ fn found(stream: &Stream, spin: &'static str) -> Line<'static> {
     }
 }
 
-fn draw(f: &mut Frame, dev: &Stream, junk: &Stream, free: Option<u64>, cursor: usize, tick: usize) {
+fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Option<u64>, cursor: usize, tick: usize) {
     let [head, intro, body, info, foot] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(2),
-        Constraint::Length(ENTRIES.len() as u16 * 2),
+        Constraint::Length(u16::try_from(entries.len() * 2).unwrap_or(u16::MAX)),
         Constraint::Fill(1),
         Constraint::Length(2),
     ])
@@ -138,7 +154,7 @@ fn draw(f: &mut Frame, dev: &Stream, junk: &Stream, free: Option<u64>, cursor: u
     f.render_widget(Line::from(" What do you want to free up?").bold(), intro);
 
     let spin = spinner(tick);
-    let rows: Vec<Row> = ENTRIES
+    let rows: Vec<Row> = entries
         .iter()
         .enumerate()
         .map(|(n, e)| {
@@ -149,7 +165,7 @@ fn draw(f: &mut Frame, dev: &Stream, junk: &Stream, free: Option<u64>, cursor: u
             };
             Row::new(vec![
                 Cell::from(Line::from(vec![format!("{} ", n + 1).dark_gray(), e.title.to_string().bold()])),
-                Cell::from(e.hint.dark_gray()),
+                Cell::from(e.hint.clone().dark_gray()),
                 Cell::from(right.right_aligned()),
             ])
             .height(2)
@@ -162,10 +178,10 @@ fn draw(f: &mut Frame, dev: &Stream, junk: &Stream, free: Option<u64>, cursor: u
     let mut state = TableState::default().with_selected(Some(cursor));
     f.render_stateful_widget(table, body, &mut state);
 
-    if let Some(e) = ENTRIES.get(cursor) {
+    if let Some(e) = entries.get(cursor) {
         let block =
             Block::new().borders(Borders::TOP).border_style(Style::new().dark_gray()).title(Line::from(format!(" {} ", e.title)).bold());
-        f.render_widget(Paragraph::new(e.about).wrap(Wrap { trim: true }).block(block), info);
+        f.render_widget(Paragraph::new(e.about.as_str()).wrap(Wrap { trim: true }).block(block), info);
     }
 
     let keys = Line::from(vec![
@@ -173,7 +189,7 @@ fn draw(f: &mut Frame, dev: &Stream, junk: &Stream, free: Option<u64>, cursor: u
         " open · ".dark_gray(),
         "↑ ↓".bold(),
         " move · ".dark_gray(),
-        "1-4".bold(),
+        format!("1-{}", entries.len()).bold(),
         " jump · ".dark_gray(),
         "q".bold(),
         " quit".dark_gray(),

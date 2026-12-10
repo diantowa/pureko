@@ -13,7 +13,8 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         })
         .map(|(name, path)| {
             let days = age(&path).map_or(0, |a| a.as_secs() / 86_400);
-            Item::new(Category::Installers, name, path, Action::Remove).with_detail(format!("~/Downloads · {days}d old"))
+            Item::new(Category::Installers, name, path, Action::Remove)
+                .with_detail(format!("{} · {days}d old", crate::model::home_rel("Downloads")))
         })
         .collect()
 }

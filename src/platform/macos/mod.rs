@@ -5,7 +5,7 @@ mod browser;
 mod system;
 mod trash;
 
-use super::{CacheSpec, Zone, tool};
+use super::{CacheSpec, Text, Zone, tool};
 use crate::clean::reason;
 use anyhow::{Context, Result, ensure};
 use std::fs::Metadata;
@@ -201,12 +201,12 @@ pub const CACHE_SPECS: &[CacheSpec] = &[
 /// Children of `APP_CACHES` that `CACHE_SPECS` handles, so the app scanner skips them.
 pub const OWNED_APP_CACHES: &[&str] = &["Yarn", "pip", "go-build", "Homebrew"];
 
-/// Relative to home: one disposable cache folder per app.
-pub const APP_CACHES: &str = "Library/Caches";
-/// Relative to home: apps' logs, emptied as a whole.
-pub const APP_LOGS: &str = "Library/Logs";
-/// Relative to home: one folder per app, where Electron apps keep their caches.
-pub const APP_DATA: &str = "Library/Application Support";
+/// Relative to home: folders holding one disposable cache folder per app.
+pub const APP_CACHES: &[&str] = &["Library/Caches"];
+/// Relative to home: apps' logs, each emptied as a whole.
+pub const APP_LOGS: &[&str] = &["Library/Logs"];
+/// Relative to home: folders with one folder per app, where Electron apps keep their caches.
+pub const APP_DATA: &[&str] = &["Library/Application Support"];
 /// Caches of the system's own apps, which it manages itself.
 pub const SYSTEM_PREFIX: &str = "com.apple.";
 
@@ -216,3 +216,60 @@ pub const SKIP_IN_HOME: &[&str] = &["Library", "Pictures", "Music", "Movies", "A
 
 /// Installers left in Downloads.
 pub const INSTALLER_EXTS: &[&str] = &["dmg", "pkg", "iso", "xip"];
+
+/// Apps can be uninstalled and traced here.
+pub const HAS_APPS: bool = true;
+
+pub const TEXT: Text = Text {
+    os: "macOS",
+    trash: "Trash",
+    files: "Finder",
+    app: "Temporary data apps keep to start faster: caches and logs in your Library, plus the cache \
+          folders of editors like VS Code or Cursor. Apps rebuild them. Quit an app before cleaning it \
+          for the best result.",
+    system: "Temporary files older than a day, Xcode build data, and crash reports macOS keeps about apps \
+             that crashed. Crash reports belong to the system, so macOS asks for your password once.",
+    browser_title: "Browser update leftovers",
+    browser_hint: "old browser copies",
+    browser: "Chrome-style browsers (Chrome, Brave, Edge, Helium, ...) copy themselves after every update \
+              and often forget to delete the old copies; they can add up to many GB. They can only be \
+              removed while that browser is closed.",
+    trash_about: "Files you already moved to the Trash. Emptying it deletes them for good. Without Full Disk \
+                  Access pureko can't see the size: System Settings → Privacy & Security → Full Disk Access → \
+                  add your terminal app.",
+    installers: ".dmg, .pkg and .iso files in Downloads. Once an app is installed its installer is no longer \
+                 needed, but these are your files: pureko never selects them for you.",
+    examples: "\
+Examples:
+  pureko                 start here: pick what to free up
+  pureko dev -n          list old build files, delete nothing
+  pureko junk -y -j 4    clean caches and leftovers, 4 at a time, no questions
+  pureko uninstall       remove apps with their leftovers
+  pureko diy ~/Movies    browse a folder and pick what goes yourself
+  pureko trace zoom      everything Zoom keeps on this Mac
+  pureko trash ~/Library/Caches/us.zoom.xos --yes
+  pureko skill           set up the skill for your AI agents
+
+Categories for -o: dev, cache, app, system, browser, trash, installers",
+};
+
+/// `program` as found on PATH.
+pub fn find_program(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join(program)).find(|p| p.is_file())
+}
+
+/// A command for a tool on PATH.
+pub fn command(program: &str) -> Command {
+    Command::new(program)
+}
+
+/// The real path, links resolved.
+pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize()
+}
+
+/// For comparing paths: a Mac's disk ignores case by default, so `~/.SSH` is `~/.ssh`.
+pub fn fold(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}

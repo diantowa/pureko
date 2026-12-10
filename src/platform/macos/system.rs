@@ -42,7 +42,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     for (label, rel) in XCODE {
         let path = ctx.home.join(rel);
         if is_real_dir(&path) {
-            items.push(Item::new(Category::System, *label, path, Action::Empty).with_detail(format!("~/{rel}")));
+            items.push(Item::new(Category::System, *label, path, Action::Empty).with_detail(crate::model::home_rel(rel)));
         }
     }
 

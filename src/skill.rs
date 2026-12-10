@@ -117,6 +117,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn links_are_left_alone_and_never_written_through() {
         let home = TempHome::new("skill-link");
         let mine = home.file("dotfiles/pureko/SKILL.md", 3);

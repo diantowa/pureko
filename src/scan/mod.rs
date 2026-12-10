@@ -170,11 +170,6 @@ impl Stream {
     }
 }
 
-/// Is `program` on PATH?
-pub fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
-}
-
 /// Direct children, symlinks excluded (`file_type` does not follow them).
 pub fn children(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };

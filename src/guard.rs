@@ -1,14 +1,19 @@
 //! Last line of defence before anything is deleted, whatever the scanners produced. What is off
 //! limits on this system comes from `platform`; the rules for applying it are the same everywhere.
+//! Paths are compared folded (`platform::fold`): `~/.SSH` is still `~/.ssh` on a disk that
+//! ignores case.
 
-use crate::platform::{self, NEVER, PROTECTED};
+use crate::model::home_rel;
+use crate::platform::{self, NEVER, PROTECTED, fold};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub struct Guard {
     home: PathBuf,
-    roots: Vec<PathBuf>,
+    /// Where deleting is allowed, as given and folded.
+    roots: Vec<(PathBuf, PathBuf)>,
+    /// Folded.
     protected: Vec<PathBuf>,
 }
 
@@ -19,7 +24,14 @@ impl Guard {
         let mut roots = vec![home.to_path_buf()];
         roots.extend(user_dir.map(Path::to_path_buf));
         roots.extend(platform::extra_roots());
-        let protected = PROTECTED.into_iter().chain(NEVER.iter().map(|(p, _)| *p)).map(|p| home.join(p)).collect();
+        let roots = roots
+            .into_iter()
+            .map(|r| {
+                let f = fold(&r);
+                (r, f)
+            })
+            .collect();
+        let protected = PROTECTED.into_iter().chain(NEVER.iter().map(|(p, _)| *p)).map(|p| fold(&home.join(p))).collect();
         Self { home: home.to_path_buf(), roots, protected }
     }
 
@@ -45,42 +57,49 @@ impl Guard {
             ensure!(!meta.file_type().is_symlink(), "{} is a symlink", path.display());
             return Ok(());
         }
-        let rel = path.strip_prefix(&self.home).map_err(|_| anyhow!("it is outside your home folder"))?;
-        let parts: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
+        let folded = fold(path);
+        let rel = folded.strip_prefix(fold(&self.home)).map_err(|_| anyhow!("it is outside your home folder"))?;
+        let skip = self.home.components().count();
+        let parts: Vec<&str> = path.components().skip(skip).filter_map(|c| c.as_os_str().to_str()).collect();
         if parts.is_empty() {
             bail!("that is your whole home folder");
         }
         if let Some(why) = platform::too_broad(&parts) {
             bail!(why);
         }
-        if let Some((place, why)) = NEVER.iter().find(|(p, _)| rel.starts_with(p) || Path::new(p).starts_with(rel)) {
-            bail!("~/{place} {why}");
+        if let Some((place, why)) = NEVER.iter().find(|(p, _)| {
+            let p = fold(Path::new(p));
+            rel.starts_with(&p) || p.starts_with(rel)
+        }) {
+            bail!("{} {why}", home_rel(place));
         }
-        self.no_symlinks(&self.home, path)
-    }
-
-    /// No symlink anywhere below `root`: a swapped link must not redirect a delete.
-    fn no_symlinks(&self, root: &Path, path: &Path) -> Result<()> {
-        let mut cur = root.to_path_buf();
-        for comp in path.strip_prefix(root)?.components() {
-            cur.push(comp);
-            let meta = fs::symlink_metadata(&cur).with_context(|| format!("cannot stat {}", cur.display()))?;
-            ensure!(!meta.file_type().is_symlink(), "{} is a symlink", cur.display());
-        }
-        Ok(())
+        no_symlinks(path, skip)
     }
 
     fn check_depth(&self, path: &Path, min_depth: usize) -> Result<()> {
         ensure!(path.is_absolute(), "not an absolute path");
         ensure!(!path.components().any(|c| c == Component::ParentDir), "path contains `..`");
-        let root = self.roots.iter().find(|r| path.starts_with(r)).context("outside the allowed roots")?;
+        let folded = fold(path);
+        let (root, _) = self.roots.iter().find(|(_, f)| folded.starts_with(f)).context("outside the allowed roots")?;
         let depth = path.components().count() - root.components().count();
         ensure!(depth >= min_depth, "too close to {}", root.display());
-        if let Some(p) = self.protected.iter().find(|p| path.starts_with(p) || p.starts_with(path)) {
+        if let Some(p) = self.protected.iter().find(|p| folded.starts_with(p) || p.starts_with(&folded)) {
             bail!("touches protected {}", p.display());
         }
-        self.no_symlinks(root, path)
+        no_symlinks(path, root.components().count())
     }
+}
+
+/// No symlink anywhere below the first `skip` components (the root): a swapped link must not
+/// redirect a delete.
+fn no_symlinks(path: &Path, skip: usize) -> Result<()> {
+    let mut cur: PathBuf = path.components().take(skip).collect();
+    for comp in path.components().skip(skip) {
+        cur.push(comp);
+        let meta = fs::symlink_metadata(&cur).with_context(|| format!("cannot stat {}", cur.display()))?;
+        ensure!(!meta.file_type().is_symlink(), "{} is a symlink", cur.display());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -94,6 +113,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn picks_inside_home_only() {
         let home = TempHome::new("guard-pick");
         let guard = Guard::new(home.path(), None);
@@ -108,6 +128,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn never_keys_or_its_own_history() {
         let home = TempHome::new("guard-never");
         let guard = Guard::new(home.path(), None);
@@ -120,6 +141,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_symlink_never_redirects_a_delete() {
         let home = TempHome::new("guard-link");
         let guard = Guard::new(home.path(), None);
@@ -137,5 +159,25 @@ mod tests {
         assert!(guard.check(&home.dir("src")).is_err(), "too close to home");
         assert!(guard.check(&home.dir("Documents/app/node_modules")).is_err());
         assert!(guard.check(&home.dir(".config/tool/cache")).is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_picks_ignore_case() {
+        let home = TempHome::new("guard-win");
+        let guard = Guard::new(home.path(), None);
+        assert!(guard.check_pick(&home.dir(r"Projects\old")).is_ok());
+        assert!(guard.check_pick(&home.file(r"AppData\Local\SomeApp\Cache\a", 1)).is_ok());
+        assert!(refused(&guard, home.path()).contains("whole home"));
+        assert!(refused(&guard, &home.dir("Downloads")).contains("Windows needs"));
+        assert!(refused(&guard, &home.dir(r"appdata\local")).contains("every app"));
+        assert!(refused(&guard, &home.dir(r"AppData\Local\Temp")).contains("every app"));
+        assert!(refused(&guard, &home.file(r".SSH\id_ed25519", 1)).contains("keys"));
+        assert!(refused(&guard, &home.file(r"AppData\Roaming\Microsoft\Protect\x", 1)).contains("keys"));
+        let log = home.file(r"AppData\Local\pureko\history.log", 1);
+        assert!(refused(&guard, &log).contains("history"));
+        assert!(guard.check(&log).is_err());
+        assert!(guard.check(&home.dir(r"documents\app\node_modules")).is_err());
+        assert!(refused(&guard, Path::new(r"C:\Windows\System32")).contains("outside your home"));
     }
 }

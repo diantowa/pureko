@@ -1,4 +1,4 @@
-//! pureko (プレコ, the pleco / ikan sapu-sapu): eats the junk off a macOS dev machine's disk.
+//! pureko (プレコ, the pleco / ikan sapu-sapu): eats the junk off a dev machine's disk.
 
 mod clean;
 mod diy;
@@ -29,12 +29,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ui::Exit;
 
-/// Frees disk space on your Mac.
+/// Frees disk space on your computer.
 ///
 /// Run it with no options: pick what to free up from the first screen. Look around freely
 /// (press ? for help); nothing is deleted until you confirm.
 #[derive(Parser)]
-#[command(name = "pureko", version, after_help = EXAMPLES)]
+#[command(name = "pureko", version, after_help = platform::TEXT.examples)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -68,7 +68,7 @@ struct Cli {
 enum Cmd {
     /// Old build files from projects you left alone.
     Dev,
-    /// Caches, system and browser leftovers, the Trash, old installers.
+    /// Caches, system and browser leftovers, the Trash or Recycle Bin, old installers.
     Junk,
     /// Remove apps and what they leave behind.
     Uninstall,
@@ -77,7 +77,7 @@ enum Cmd {
         /// Where to start. Default: your home folder.
         dir: Option<PathBuf>,
     },
-    /// Everything an app, or what is left of one, keeps on this Mac.
+    /// Everything an app, or what is left of one, keeps on this Mac (macOS only for now).
     Trace {
         /// An app name ("Zoom"), a bundle id (us.zoom.xos) or a path to an .app.
         query: String,
@@ -85,7 +85,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Move these to the Trash: paths, or targets from trace.
+    /// Move these to the Trash or Recycle Bin: paths, or targets from trace.
     Trash {
         #[arg(required = true, value_name = "TARGET")]
         targets: Vec<String>,
@@ -112,18 +112,11 @@ enum Cmd {
 const DEV: [Category; 1] = [Category::Dev];
 const JUNK: [Category; 6] = [Category::Cache, Category::App, Category::System, Category::Browser, Category::Trash, Category::Installers];
 
-const EXAMPLES: &str = "\
-Examples:
-  pureko                 start here: pick what to free up
-  pureko dev -n          list old build files, delete nothing
-  pureko junk -y -j 4    clean caches and leftovers, 4 at a time, no questions
-  pureko uninstall       remove apps with their leftovers
-  pureko diy ~/Movies    browse a folder and pick what goes yourself
-  pureko trace zoom      everything Zoom keeps on this Mac
-  pureko trash ~/Library/Caches/us.zoom.xos --yes
-  pureko skill           set up the skill for your AI agents
-
-Categories for -o: dev, cache, app, system, browser, trash, installers";
+/// Uninstalling and tracing apps only exist on a Mac so far.
+fn no_apps_yet(what: &str) -> Result<()> {
+    anyhow::ensure!(platform::HAS_APPS, "`pureko {what}` is not on {} yet", platform::TEXT.os);
+    Ok(())
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -176,16 +169,18 @@ fn run() -> Result<()> {
         Some(Cmd::Dev) => env.clean(&env.categories(&DEV), None, false)?,
         Some(Cmd::Junk) => env.clean(&env.categories(&JUNK), None, false)?,
         Some(Cmd::Uninstall) => {
+            no_apps_yet("uninstall")?;
             env.need_screen(screens)?;
             env.uninstall(false)?
         }
         Some(Cmd::Diy { dir }) => {
             env.need_screen(screens)?;
-            let start = dir.clone().unwrap_or_else(|| env.home.clone());
-            let start = start.canonicalize().with_context(|| format!("can't open {}", start.display()))?;
+            let start = dir.as_ref().map_or_else(|| env.home.clone(), |d| trace::expand(&d.to_string_lossy(), &env.home));
+            let start = platform::canonicalize(&start).with_context(|| format!("can't open {}", start.display()))?;
             env.diy(&start, false)?
         }
         Some(Cmd::Trace { query, json }) => {
+            no_apps_yet("trace")?;
             let who = trace::resolve(query, &env.home)?;
             let traces = trace::all(&who, &env.home, env.ctx.procs.as_deref());
             if *json {
@@ -328,8 +323,8 @@ impl Env {
             }
         };
         let verb = match fate {
-            ui::Fate::Trash => "Move to the Trash",
-            ui::Fate::Delete => "Delete for good",
+            ui::Fate::Trash => format!("Move to the {}", platform::TEXT.trash),
+            ui::Fate::Delete => "Delete for good".to_string(),
         };
         let bytes: u64 = items.iter().map(|i| i.bytes).sum();
         println!("{verb}: {} {}, {}", items.len(), ui::plural(items.len(), "item"), human(bytes));
@@ -398,8 +393,9 @@ impl Env {
         let done = count - failures;
         if chosen.iter().all(|i| matches!(i.action, Action::Trash)) {
             let bytes: u64 = chosen.iter().map(|i| i.bytes).sum();
-            println!("Moved {done}/{count} items ({}) to the Trash.", human(bytes));
-            println!("They still take space until you empty the Trash: `pureko junk` does it, or put them back from Finder.");
+            let (trash, files) = (platform::TEXT.trash, platform::TEXT.files);
+            println!("Moved {done}/{count} items ({}) to the {trash}.", human(bytes));
+            println!("They still take space until you empty the {trash}: `pureko junk` does it, or put them back from {files}.");
         } else {
             match (before, self.free()) {
                 (Some(b), Some(a)) => {
