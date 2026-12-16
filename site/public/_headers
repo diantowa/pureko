@@ -10,23 +10,30 @@
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=300
 
+/install.ps1
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
+
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
 
 # One block a file: a pattern takes a single *. Change one of these, and give it a new name.
-/site-v3.css
+/site-v4.css
   Cache-Control: public, max-age=31536000, immutable
 
-/site-v3.js
+/site-v4.js
   Cache-Control: public, max-age=31536000, immutable
 
-/og-v2.png
+/og-v3.png
   Cache-Control: public, max-age=31536000, immutable
 
 /glass-a-v1.webp
   Cache-Control: public, max-age=31536000, immutable
 
 /glass-b-v1.webp
+  Cache-Control: public, max-age=31536000, immutable
+
+/os-v1.js
   Cache-Control: public, max-age=31536000, immutable
 
 /favicon-v2.svg

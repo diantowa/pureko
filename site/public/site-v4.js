@@ -18,14 +18,35 @@ for (const button of document.querySelectorAll("[data-copy]")) {
   });
 }
 
+/* ---- which system: os-v1.js guessed before paint, the picker changes it everywhere at once ---- */
+
+const root = document.documentElement;
+const system = () => (root.dataset.system === "win" ? "win" : "mac");
+const switched = []; // what else follows the pick: the demo, the free space
+const picks = [...document.querySelectorAll("[data-pick]")];
+const pressPicks = () => picks.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.pick === system())));
+pressPicks();
+for (const button of picks) {
+  button.addEventListener("click", () => {
+    const os = button.dataset.pick;
+    if (os === system()) return;
+    root.dataset.system = os;
+    try { localStorage.setItem("pureko-os", os); } catch { /* not remembered, still switched */ }
+    pressPicks();
+    switched.forEach((fn) => fn(os));
+  });
+}
+
 /* ---- the demo -------------------------------------------------------------------------------- */
 
-const MODES = ["dev", "junk", "uninstall", "diy"];
 const screen = document.getElementById("screen");
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 
 if (screen && tabs.length) {
-  const frames = new Map([...screen.querySelectorAll(".frame")].map((f) => [f.dataset.frame, f]));
+  // `mac:menu-0`, `win:junk`…; the pleco is the same on both, plain `intro`.
+  const frames = new Map([...screen.querySelectorAll(".frame")].map((f) => [f.dataset.os ? `${f.dataset.os}:${f.dataset.frame}` : f.dataset.frame, f]));
+  const shown = () => tabs.filter((t) => !t.dataset.only || t.dataset.only === system());
+  const modes = () => shown().map((t) => t.dataset.tab).filter((m) => m !== "menu"); // Windows has no uninstall yet
   let view = "menu";
   let cursor = 0;
   let intro = null; // the pleco, while it plays: { timers }
@@ -36,9 +57,14 @@ if (screen && tabs.length) {
     intro = null;
     return true;
   };
+  const keyHint = () => {
+    const keys = modes().map((_, n) => n + 1).join(" ");
+    screen.setAttribute("aria-keyshortcuts", `ArrowUp ArrowDown ${keys} Enter Q Escape`);
+  };
+  keyHint();
   const show = () => {
     stopIntro();
-    const name = view === "menu" ? `menu-${cursor}` : view;
+    const name = `${system()}:${view === "menu" ? `menu-${cursor}` : view}`;
     for (const [key, frame] of frames) frame.hidden = key !== name;
     for (const tab of tabs) {
       const on = tab.dataset.tab === view;
@@ -46,20 +72,22 @@ if (screen && tabs.length) {
       tab.tabIndex = on ? 0 : -1;
     }
     screen.setAttribute("aria-labelledby", `tab-${view}`);
+    keyHint();
   };
   const open = (mode) => {
     view = mode;
-    if (MODES.includes(mode)) cursor = MODES.indexOf(mode);
+    if (modes().includes(mode)) cursor = modes().indexOf(mode);
     show();
   };
 
-  tabs.forEach((tab, n) => {
+  tabs.forEach((tab) => {
     tab.addEventListener("click", () => open(tab.dataset.tab));
     tab.addEventListener("keydown", (e) => {
       const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
       if (!step) return;
       e.preventDefault();
-      const next = tabs[(n + step + tabs.length) % tabs.length];
+      const row = shown();
+      const next = row[(row.indexOf(tab) + step + row.length) % row.length];
       next.focus();
       open(next.dataset.tab);
     });
@@ -68,18 +96,19 @@ if (screen && tabs.length) {
   screen.addEventListener("click", (e) => {
     if (intro) return void show();
     const line = e.target.closest("[data-go]");
-    if (line && view === "menu") open(MODES[Number(line.dataset.go)]);
+    if (line && view === "menu") open(modes()[Number(line.dataset.go)]);
   });
 
   screen.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (intro) return void (e.preventDefault(), show()); // like pureko: any key skips it, and is spent
     const key = e.key;
+    const list = modes();
     if (view === "menu") {
       if (key === "ArrowUp" || key === "k") cursor = Math.max(0, cursor - 1);
-      else if (key === "ArrowDown" || key === "j") cursor = Math.min(MODES.length - 1, cursor + 1);
-      else if (key >= "1" && key <= "4") return void (e.preventDefault(), open(MODES[Number(key) - 1]));
-      else if (key === "Enter" || key === "ArrowRight" || key === "l") return void (e.preventDefault(), open(MODES[cursor]));
+      else if (key === "ArrowDown" || key === "j") cursor = Math.min(list.length - 1, cursor + 1);
+      else if (/^[1-9]$/.test(key) && Number(key) <= list.length) return void (e.preventDefault(), open(list[Number(key) - 1]));
+      else if (key === "Enter" || key === "ArrowRight" || key === "l") return void (e.preventDefault(), open(list[cursor]));
       else return;
       e.preventDefault();
       show();
@@ -111,6 +140,15 @@ if (screen && tabs.length) {
     at(8, () => pleco.classList.add("named"));
     at(30, show); // pureko moves on at 18; the page holds it longer, to be looked at
   };
+
+  /* The other system's screens: the same place where there is one, else back to its menu. The
+     pleco, playing or still waiting to be seen, is left alone: it hands over to the new system. */
+  switched.push(() => {
+    if (!modes().includes(view)) view = "menu";
+    cursor = view === "menu" ? Math.min(cursor, modes().length - 1) : modes().indexOf(view);
+    keyHint();
+    if (!intro && (!pleco || pleco.hidden)) show();
+  });
 
   const start = scan();
   if (pleco && face) {
@@ -145,7 +183,6 @@ function scan() {
   const free = document.querySelector("[data-free]");
   const plus = document.querySelector("[data-plus]");
   const gain = document.querySelector("[data-gain]");
-  if (calm || !fields.length) return;
 
   const human = (gb) => (gb < 1 ? `${(gb * 1000).toFixed(1)} MB` : `${gb.toFixed(1)} GB`);
   const put = (el, text, cls) => {
@@ -163,11 +200,24 @@ function scan() {
     el.replaceChildren(...nodes);
   };
 
-  const plan = {
-    dev: { found: 300, done: 1500, total: 6.8, tail: "" },
-    junk: { found: 700, done: 2600, total: 4.0, tail: " + Trash" },
-  };
+  const pace = { dev: { found: 300, done: 1500 }, junk: { found: 700, done: 2600 } };
   const final = new Map(fields.map((f) => [f, f.textContent.trim()]));
+  const total = (f) => {
+    const [, n, unit] = final.get(f).match(/([\d.]+) (GB|MB)/) ?? [, 0, "GB"];
+    return unit === "MB" ? n / 1000 : Number(n);
+  };
+  // What Dev junk and Caches free, by system: the sum of their sizes on that system's menu.
+  const saves = (os) => fields.filter((f) => f.closest(`[data-os="${os}"][data-frame="menu-0"]`))
+    .reduce((sum, f) => sum + total(f), 0);
+  const FROM = 38.4;
+  let settled = false;
+  switched.push((os) => {
+    if (!settled || !free) return;
+    free.textContent = (FROM + saves(os)).toFixed(1);
+    if (plus) plus.textContent = `+${saves(os).toFixed(1)} GB`;
+  });
+  if (!fields.length) return;
+  if (calm) return void (settled = true, switched.at(-1)(system()));
   if (gain) gain.style.width = "0%";
   if (plus) plus.textContent = "+0.0 GB";
 
@@ -179,12 +229,12 @@ function scan() {
     const spin = SPIN[tick++ % SPIN.length];
     let busy = false;
     for (const f of fields) {
-      const p = plan[f.dataset.scan];
+      const p = pace[f.dataset.scan];
       if (!p) continue;
       if (t < p.found) put(f, `${spin} looking`, "c"), (busy = true);
       else if (t < p.done) {
         const k = (t - p.found) / (p.done - p.found);
-        put(f, `${spin} ${human(p.total * (1 - (1 - k) ** 2))}`, "c");
+        put(f, `${spin} ${human(total(f) * (1 - (1 - k) ** 2))}`, "c");
         busy = true;
       } else put(f, final.get(f), "b");
     }
@@ -195,8 +245,8 @@ function scan() {
   };
   const settle = () => {
     if (!free) return;
-    const from = 38.4;
-    const by = 10.8;
+    const from = FROM;
+    const by = saves(system());
     if (gain) gain.style.width = "22%";
     const t0 = performance.now();
     const count = (now) => {
@@ -205,6 +255,7 @@ function scan() {
       free.textContent = (from + by * e).toFixed(1);
       if (plus) plus.textContent = `+${(by * e).toFixed(1)} GB`;
       if (k < 1) requestAnimationFrame(count);
+      else settled = true; // from here a switch of system updates the numbers at once
     };
     requestAnimationFrame(count);
   };
@@ -287,6 +338,7 @@ if (!calm && "IntersectionObserver" in window) {
       }
       line.classList.add("typing");
       line.style.setProperty("--n", "0");
+      line.style.setProperty("--p", String(line.querySelector(".t-p")?.textContent.length ?? 2));
       await wait(380);
       const length = cmd.textContent.length;
       for (let n = 1; n <= length; n++) {
@@ -319,7 +371,8 @@ if (canvas) field(canvas);
 async function field(canvas) {
   const JUNK = ["node_modules", "target", ".next", "DerivedData", ".turbo", "go-build", "_cacache", ".Trash", "Caches",
     ".svelte-kit", "CoreSimulator", "store", "Logs", "installer.dmg", "DiagnosticReports", "iOS DeviceSupport",
-    "registry", ".nuxt", "uv", "Homebrew", "pip", "Yarn", "code_sign_clone", "Crashpad"];
+    "registry", ".nuxt", "uv", "Homebrew", "pip", "Yarn", "code_sign_clone", "Crashpad",
+    "NuGet", "scoop", "CrashDumps", "D3DSCache", "INetCache", "setup.exe", "npm-cache", "DXCache", "SquirrelTemp", "WER"];
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   try { await document.fonts.load("13px Lilex"); } catch { /* the fallback mono is fine */ }

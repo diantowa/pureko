@@ -2,17 +2,17 @@
 //! screen fills in while the slow parts (a deep project walk, a `pnpm --version`) still run.
 
 mod app;
-mod browser;
 mod cache;
 mod dev;
-mod system;
+mod installers;
 
 use crate::model::{Category, Item};
+use crate::platform;
 use crate::size::disk_usage;
 use rayon::prelude::*;
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::process::Command;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -36,7 +36,7 @@ pub struct Ctx {
     pub home: PathBuf,
     pub roots: Vec<PathBuf>,
     pub min_idle: Duration,
-    /// `/private/var/folders/xx/yyyy`: holds `T` (temp), `C` (caches) and `X` (code-sign clones).
+    /// The system's per-user temp root (see `platform::user_dir`).
     pub user_dir: Option<PathBuf>,
     /// Executable paths of running processes; `None` if `ps` failed (then nothing is "idle").
     pub procs: Option<Vec<String>>,
@@ -52,10 +52,10 @@ pub fn start(ctx: Arc<Ctx>, categories: &[Category]) -> Receiver<Found> {
                 Category::Dev => dev::scan(&ctx),
                 Category::Cache => cache::scan(&ctx),
                 Category::App => app::scan(&ctx),
-                Category::System => system::scan(&ctx),
-                Category::Browser => browser::scan(&ctx),
-                Category::Trash => system::trash(&ctx),
-                Category::Installers => system::installers(&ctx),
+                Category::System => platform::system_junk(&ctx),
+                Category::Browser => platform::browser_leftovers(&ctx),
+                Category::Trash => platform::trash_contents(&ctx),
+                Category::Installers => installers::scan(&ctx),
                 Category::Apps | Category::Picked => Vec::new(),
             };
             candidates.into_par_iter().for_each_with(tx.clone(), |tx, mut item| {
@@ -170,28 +170,22 @@ impl Stream {
     }
 }
 
-/// `/private/var/folders/xx/yyyy`, normalised through `/private` because `/var` is a symlink.
-pub fn user_dir() -> Option<PathBuf> {
-    let out = Command::new("/usr/bin/getconf").arg("DARWIN_USER_DIR").output().ok()?;
-    let dir = String::from_utf8(out.stdout).ok()?;
-    let base = dir.trim().trim_end_matches('/').strip_suffix("/0")?;
-    let base = if base.starts_with("/var/") { format!("/private{base}") } else { base.to_string() };
-    Some(PathBuf::from(base))
+/// Direct children, symlinks excluded (`file_type` does not follow them).
+pub fn children(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect()
 }
 
-/// `ps -axo comm=`: one executable path per process.
-pub fn processes() -> Option<Vec<String>> {
-    let out = Command::new("/bin/ps").args(["-axo", "comm="]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let procs: Vec<String> = text.lines().map(|l| l.trim().to_string()).collect();
-    // Sanity check: launchd is always there; an empty or filtered list means we can't trust it.
-    procs.iter().any(|p| p.ends_with("launchd")).then_some(procs)
+/// How long since `path` last changed.
+pub fn age(path: &Path) -> Option<Duration> {
+    fs::symlink_metadata(path).and_then(|m| m.modified()).ok()?.elapsed().ok()
 }
 
-/// Is `program` on PATH?
-pub fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
+/// A folder, not a link to one.
+pub fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }

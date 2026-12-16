@@ -9,15 +9,15 @@ pub enum Category {
     Dev,
     /// Package-manager download caches (bun, npm, pnpm, cargo, go, uv, ...).
     Cache,
-    /// ~/Library/Caches, ~/Library/Logs and Electron app caches.
+    /// Caches and logs apps keep in your home folder, Electron app caches.
     App,
-    /// Stale temp files, Xcode leftovers, system crash reports (admin).
+    /// Stale temp files, crash reports, build and shader leftovers.
     System,
-    /// Leftover Chromium code-signing clones under the per-user temp dir.
+    /// Browser leftovers (old update copies on a Mac, caches on Windows).
     Browser,
-    /// ~/.Trash.
+    /// The Trash or Recycle Bin.
     Trash,
-    /// Disk images and installer packages in ~/Downloads.
+    /// Installers left in Downloads.
     Installers,
     /// An app and its leftovers (uninstall). Not a scan category.
     #[value(skip)]
@@ -31,13 +31,14 @@ impl Category {
     pub const ALL: [Self; 7] = [Self::Dev, Self::Cache, Self::App, Self::System, Self::Browser, Self::Trash, Self::Installers];
 
     pub fn title(self) -> &'static str {
+        use crate::platform::TEXT;
         match self {
             Self::Dev => "Old build files",
             Self::Cache => "Download caches",
             Self::App => "App caches",
             Self::System => "System leftovers",
-            Self::Browser => "Browser update leftovers",
-            Self::Trash => "Trash",
+            Self::Browser => TEXT.browser_title,
+            Self::Trash => TEXT.trash,
             Self::Installers => "Old installers",
             Self::Apps => "Apps",
             Self::Picked => "Your picks",
@@ -46,12 +47,13 @@ impl Category {
 
     /// One short line next to the title.
     pub fn hint(self) -> &'static str {
+        use crate::platform::TEXT;
         match self {
             Self::Dev => "from projects you left alone",
             Self::Cache => "your dev tools fetch them again",
             Self::App => "apps rebuild them",
             Self::System => "temp files, crash reports",
-            Self::Browser => "old browser copies",
+            Self::Browser => TEXT.browser_hint,
             Self::Trash => "files you deleted",
             Self::Installers => "you pick these",
             Self::Apps => "with what they leave behind",
@@ -62,6 +64,7 @@ impl Category {
     /// Plain words for someone who never heard of `node_modules`: what it is, is it safe,
     /// what happens after.
     pub fn about(self) -> &'static str {
+        use crate::platform::TEXT;
         match self {
             Self::Dev => {
                 "Folders that coding tools generate while building a project (target, node_modules, .next, ...). \
@@ -69,32 +72,14 @@ impl Category {
                  the next build or install simply makes them again."
             }
             Self::Cache => {
-                "Copies of libraries that package managers (npm, bun, pnpm, cargo, go, pip, Homebrew, ...) keep \
+                "Copies of libraries that package managers (npm, bun, pnpm, cargo, go, pip, Homebrew, Scoop, ...) keep \
                  after downloading them. Safe: they are downloaded again the next time a project needs them."
             }
-            Self::App => {
-                "Temporary data apps keep to start faster: caches and logs in your Library, plus the cache \
-                 folders of editors like VS Code or Cursor. Apps rebuild them. Quit an app before cleaning it \
-                 for the best result."
-            }
-            Self::System => {
-                "Temporary files older than a day, Xcode build data, and crash reports macOS keeps about apps \
-                 that crashed. Crash reports belong to the system, so macOS asks for your password once."
-            }
-            Self::Browser => {
-                "Chrome-style browsers (Chrome, Brave, Edge, Helium, ...) copy themselves after every update \
-                 and often forget to delete the old copies; they can add up to many GB. They can only be \
-                 removed while that browser is closed."
-            }
-            Self::Trash => {
-                "Files you already moved to the Trash. Emptying it deletes them for good. Without Full Disk \
-                 Access pureko can't see the size: System Settings → Privacy & Security → Full Disk Access → \
-                 add your terminal app."
-            }
-            Self::Installers => {
-                ".dmg, .pkg and .iso files in Downloads. Once an app is installed its installer is no longer \
-                 needed, but these are your files: pureko never selects them for you."
-            }
+            Self::App => TEXT.app,
+            Self::System => TEXT.system,
+            Self::Browser => TEXT.browser,
+            Self::Trash => TEXT.trash_about,
+            Self::Installers => TEXT.installers,
             Self::Apps | Self::Picked => "",
         }
     }
@@ -112,6 +97,7 @@ pub enum Action {
     /// Delete everything inside the directory, keep the directory itself.
     Empty,
     /// Like `Empty`, through `sudo`: the folder belongs to root.
+    #[cfg_attr(windows, allow(dead_code, reason = "no scanner on Windows hands out root-owned folders"))]
     AdminEmpty,
     /// Picked by hand: move to the Trash, so it can still be put back.
     Trash,
@@ -194,12 +180,17 @@ pub fn human(bytes: u64) -> String {
     if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {name}") }
 }
 
-/// `/Users/yu/Spaces/x` → `~/Spaces/x`, for display only.
+/// `/Users/yu/Spaces/x` → `~/Spaces/x` (`~\Spaces\x` on Windows), for display only.
 pub fn tilde(path: &Path, home: &Path) -> String {
     printable(&match path.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => home_rel(&rest.to_string_lossy()),
         Err(_) => path.display().to_string(),
     })
+}
+
+/// A path relative to home, as `~/rel`.
+pub fn home_rel(rel: &str) -> String {
+    format!("~{}{rel}", std::path::MAIN_SEPARATOR)
 }
 
 /// A file name is anyone's to choose, escape codes included: printed raw, one could recolour the
@@ -216,7 +207,9 @@ mod tests {
     #[test]
     fn display_is_inert() {
         assert_eq!(printable("a\u{1b}[31mb\nc\u{9b}d"), "a?[31mb?c?d");
-        assert_eq!(tilde(Path::new("/Users/me/x\ty"), Path::new("/Users/me")), "~/x?y");
+        let home = Path::new("/home/me");
+        let want = format!("~{}x?y", std::path::MAIN_SEPARATOR);
+        assert_eq!(tilde(&home.join("x\ty"), home), want);
     }
 
     #[test]

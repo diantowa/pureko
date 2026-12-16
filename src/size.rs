@@ -1,9 +1,9 @@
 //! Allocated size on disk, the way `du` counts it.
 
+use crate::platform::{allocated, hard_link_id};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -16,26 +16,17 @@ pub fn disk_usage(path: &Path) -> u64 {
 
 fn walk(path: &Path, seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
-    if !meta.is_dir() && meta.nlink() > 1 {
-        let first = seen.lock().map(|mut s| s.insert((meta.dev(), meta.ino()))).unwrap_or(true);
+    if let Some(id) = hard_link_id(&meta) {
+        let first = seen.lock().map(|mut s| s.insert(id)).unwrap_or(true);
         if !first {
             return 0;
         }
     }
-    let own = meta.blocks() * 512;
+    let own = allocated(&meta);
     if !meta.is_dir() {
         return own;
     }
     let Ok(entries) = fs::read_dir(path) else { return own };
     let children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     own + children.par_iter().map(|c| walk(c, seen)).sum::<u64>()
-}
-
-/// Free bytes on the volume holding `path`, from `df` (APFS-aware, unlike summing sizes).
-pub fn free_space(path: &Path) -> Option<u64> {
-    let out = std::process::Command::new("/bin/df").arg("-k").arg(path).output().ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let line = text.lines().nth(1)?;
-    let kb: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
-    Some(kb * 1024)
 }

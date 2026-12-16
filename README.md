@@ -2,9 +2,10 @@
 
 プレコ, the pleco: the fish that eats the junk off the glass of your tank.
 
-`pureko` frees disk space on a Mac. It finds the build output of projects you left alone, the
-caches your tools and apps pile up, old browser copies and installers, and apps together with
-everything they leave behind. You look first; nothing is deleted until you say so.
+`pureko` is a disk cleaner for the terminal, for macOS and Windows. It finds the build output of
+projects you left alone, the caches your tools, apps and browsers pile up, old installers and
+leftover app versions, and on a Mac whole apps with everything they leave behind. You look first;
+nothing is deleted until you say so.
 
 ```
  pureko  プレコ  ·  46.0 GB free
@@ -26,18 +27,63 @@ Your code stays; the next build makes these again. Safe, so it is all selected.
  enter open · ↑ ↓ move · 1-4 jump · q quit
 ```
 
-Website: https://pureko.diantowa.com
+Website: https://pureko.diantowa.com · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+
+- [Supported systems](#supported-systems)
+- [Install](#install)
+- [Using it](#using-it)
+- [What it cleans](#what-it-cleans)
+- [Commands and options](#commands-and-options)
+- [For scripts and AI agents](#for-scripts-and-ai-agents)
+- [Safety](#safety)
+- [Files pureko keeps](#files-pureko-keeps)
+- [Development](#development)
+
+## Supported systems
+
+| | macOS | Windows |
+|---|---|---|
+| Builds | Apple silicon, Intel | x64, ARM64 |
+| Dev junk, Caches, Do it yourself | ✓ | ✓ |
+| Uninstall, `trace` | ✓ | not yet |
+| Deleted files go to | the Trash | the Recycle Bin |
+
+Linux and WSL are planned.
 
 ## Install
+
+### macOS
 
 ```sh
 curl -fsSL https://pureko.diantowa.com/install | sh
 ```
 
-It downloads the latest [release](https://github.com/diantowa/pureko/releases), checks its
-sha256 (and, if the GitHub CLI is signed in, that GitHub built it from this source), puts
-`pureko` in `~/.pureko/bin`, adds that to your PATH in your shell's startup file and sets up the
-skill for your AI agents. It tells you each thing it changed:
+### Windows
+
+In PowerShell, as yourself (not as administrator):
+
+```powershell
+irm https://pureko.diantowa.com/install.ps1 | iex
+```
+
+Or with [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add pureko https://github.com/diantowa/pureko
+scoop install pureko
+```
+
+### What the installer does
+
+Both scripts do the same thing, and tell you each thing they changed:
+
+1. Download the latest [release](https://github.com/diantowa/pureko/releases) for your system.
+2. Check its sha256. If the GitHub CLI (`gh`) is signed in, also check that GitHub Actions built
+   it from this repository; if that check fails, nothing is installed.
+3. Put `pureko` in `~/.pureko/bin` (`~\.pureko\bin` on Windows).
+4. Add that folder to your PATH once: in your shell's startup file on macOS (two lines marked
+   `# pureko`), in your user PATH on Windows (no administrator needed).
+5. Run `pureko skill`, which sets up the skill for your AI agents.
 
 ```
 pureko v0.3.0 was installed to ~/.pureko/bin/pureko
@@ -55,34 +101,61 @@ To get started, run:
   pureko
 ```
 
-[Read the script](https://pureko.diantowa.com/install) before you run it; it is short.
-`PUREKO_NO_MODIFY_PATH=1` leaves your startup file alone, `PUREKO_NO_SKILL=1` skips the skill,
-`PUREKO_VERSION=v0.3.0` picks a release. Run it again to update.
+Read [the script](https://pureko.diantowa.com/install) or
+[the PowerShell one](https://pureko.diantowa.com/install.ps1) before you run it; both are short.
+These environment variables change what they do:
 
-With Rust ([rustup.rs](https://rustup.rs), 1.88 or newer) instead:
+| Variable | Effect |
+|---|---|
+| `PUREKO_VERSION=v0.3.0` | install that release instead of the latest |
+| `PUREKO_INSTALL=<dir>` | install to `<dir>/bin` instead of `~/.pureko/bin` |
+| `PUREKO_NO_MODIFY_PATH=1` | leave your PATH alone, only say what to add |
+| `PUREKO_NO_SKILL=1` | don't set up the agent skill |
+
+On Windows, set them first: `$env:PUREKO_NO_SKILL = 1; irm https://pureko.diantowa.com/install.ps1 | iex`.
+
+### With Cargo
+
+With Rust ([rustup.rs](https://rustup.rs), 1.88 or newer), on either system:
 
 ```sh
 cargo install pureko     # cargo's bin folder is already on your PATH
 pureko skill             # the skill for your AI agents
 ```
 
-To check a downloaded release by hand:
-`gh attestation verify pureko-v0.3.0-macos.tar.gz --repo diantowa/pureko`.
+### Check a download by hand
 
-To remove it: `pureko skill --remove`, then `rm -rf ~/.pureko` and delete the two lines marked
-`# pureko` from your shell's startup file (or `cargo uninstall pureko`).
+```sh
+gh attestation verify pureko-v0.3.0-macos.tar.gz --repo diantowa/pureko
+gh attestation verify pureko-v0.3.0-windows-x64.zip --repo diantowa/pureko
+```
 
-macOS only.
+### Update
 
-## Four ways in
+Run the install command again, or `scoop update pureko`, or `cargo install pureko` again.
+pureko never updates itself.
 
-Run `pureko` and pick one, or name it: `pureko dev`, `pureko junk`, `pureko uninstall`, `pureko diy`.
+### Remove
+
+First `pureko skill --remove`, which takes the agent skill away. Then:
+
+| Installed with | Remove with |
+|---|---|
+| the macOS script | `rm -rf ~/.pureko`, then delete the two lines marked `# pureko` from your shell's startup file |
+| the Windows script | `Remove-Item -Recurse ~\.pureko`, then take `~\.pureko\bin` out of your user PATH (Settings › System › About › Advanced system settings › Environment Variables) |
+| Scoop | `scoop uninstall pureko` |
+| Cargo | `cargo uninstall pureko` |
+
+## Using it
+
+Run `pureko` and pick one, or name it: `pureko dev`, `pureko junk`, `pureko uninstall`,
+`pureko diy`.
 
 | | What you get | Risk |
 |---|---|---|
 | **Dev junk** | `target/`, `node_modules`, `.next`, `.svelte-kit` and friends, only in projects idle for 14 days (`--min-idle`) | none: the next build makes them again |
-| **Caches** | package-manager caches, app caches, temp files and crash reports, old Chromium code-signing clones, the Trash, installers in Downloads | none: tools fetch or rebuild them (installers are listed, never preselected) |
-| **Uninstall** | every app in `/Applications` and `~/Applications`, each with what it keeps in `~/Library` | you pick the apps |
+| **Caches** | package-manager caches, app and browser caches, temp files and crash reports, the Trash or Recycle Bin, installers in Downloads | none: tools fetch or rebuild them (installers are listed, never preselected) |
+| **Uninstall** (macOS) | every app in `/Applications` and `~/Applications`, each with what it keeps in `~/Library` | you pick the apps |
 | **Do it yourself** | your folders, biggest first, sizes filling in as you browse | yours: anything risky is marked ⚠ with the reason |
 
 The first two come preselected with what is safe: `enter`, then `y`. In the last two you mark
@@ -104,8 +177,10 @@ things yourself, and at the end you choose where they go:
 |---|---|
 | `enter` | open, or go ahead with what is selected |
 | `space` | select or mark the line you are on |
+| `↑` `↓` | move |
 | `→` `←` | open a category or folder, go back up |
-| `o` | show it in Finder (Do it yourself) |
+| `1`-`4` | jump to an entry of the start menu |
+| `o` | show it in Finder or Explorer (Do it yourself) |
 | `d` | review what you marked (Do it yourself) |
 | `?` | every key and symbol |
 | `q`, `esc` | back, or quit without deleting |
@@ -113,21 +188,82 @@ things yourself, and at the end you choose where they go:
 Lines marked "waiting" can't go yet (a browser is still open, a tool is broken). The panel at the
 bottom says why and what to do, and pureko repeats it when it is done.
 
-## For scripts and agents
+Sizes marked `≤` are upper bounds: part of that space is shared with other files (APFS clones,
+hard links). The real result is the `Free space A → B` line printed at the end.
+
+## What it cleans
+
+Pick some categories with `--only`, for example `pureko junk --only cache,trash`.
+
+| Category | macOS | Windows | How it comes back |
+|---|---|---|---|
+| `dev` | `target/` next to a `Cargo.toml`; `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo` next to a `package.json`, in projects idle for `--min-idle` days | the same | next build or install |
+| `cache` | bun, npm, pnpm, Yarn, uv, pip, Cargo, Go, Homebrew downloads | bun, npm, pnpm, Yarn, uv, pip, Cargo, Go, NuGet, Scoop, mise, Gradle, Deno, Composer, node-gyp, Electron, electron-builder, Cypress, Playwright, Puppeteer, C++ IntelliSense | downloaded again when needed |
+| `app` | `~/Library/Caches/*` (not Apple's), `~/Library/Logs`, Electron cache folders | Electron cache folders in `AppData` (VS Code, Cursor, Discord, Slack, ...) | the app rebuilds them |
+| `system` | temp files untouched for a day, Xcode DerivedData and simulator caches, system crash reports | temp files untouched for a day, crash dumps, Windows error reports, DirectX, NVIDIA and AMD shader caches, the WinINet and certificate caches, the Remote Desktop cache, old Squirrel app versions (Discord, Slack, ...) and old Scoop app versions | rebuilt, or not needed |
+| `browser` | old `code_sign_clone` copies Chromium browsers leave after updates | caches of Chrome, Edge, Brave, Vivaldi, Helium and other Chromium browsers, and of Firefox; only while that browser is closed | rebuilt as you browse |
+| `trash` | `~/.Trash` (through Finder if the terminal has no Full Disk Access) | the Recycle Bin of every drive | gone |
+| `installers` | `.dmg`, `.pkg`, `.iso`, `.xip` in `~/Downloads` | `.exe`, `.msi`, `.msix`, `.appx`, `.iso` in `~\Downloads` | download again |
+
+Tools that own a cache clean it themselves (`pnpm store prune`, `uv cache clean`, `go clean`), so
+their locks are respected. Installers are never preselected: they are your files.
+
+Not cleaned on purpose:
+
+- macOS: language packs inside apps (stripping them breaks the code signature) and anything in
+  `/System`.
+- Windows: anything under `C:\Windows` (WinSxS, the update cache, Prefetch), which needs an
+  administrator and which Windows cleans itself through Disk Cleanup; the thumbnail and icon
+  caches and WebCache, which Windows keeps open.
+- Anywhere: anything you made, unless you mark it yourself.
+
+## Commands and options
+
+| Command | Does |
+|---|---|
+| `pureko` | the start menu |
+| `pureko dev` | Dev junk |
+| `pureko junk` | Caches: everything but Dev junk |
+| `pureko uninstall` | Uninstall (macOS) |
+| `pureko diy [DIR]` | Do it yourself, starting in `DIR` (default: your home folder) |
+| `pureko trace <app> [--json]` | everything an app keeps on this Mac, read only (macOS) |
+| `pureko trash <target>... [--yes]` | move to the Trash or Recycle Bin, undoable |
+| `pureko delete <target>... [--yes] [--risky]` | delete for good |
+| `pureko skill [--remove]` | set up, or take away, the skill for your AI agents |
+
+| Option | Does |
+|---|---|
+| `-n`, `--dry-run` | list what would go, delete nothing |
+| `-y`, `--yes` | no questions: clean what is selected by default |
+| `-o`, `--only <CAT,...>` | only these [categories](#what-it-cleans) |
+| `-r`, `--root <DIR>` | look for projects only here (repeatable; default: your home folder) |
+| `-m`, `--min-idle <DAYS>` | a project counts as idle after this many days (default 14) |
+| `-j`, `--jobs <N>` | clean N items at a time (default: CPU cores) |
+
+```sh
+pureko junk -n              # what Caches would free, deleting nothing
+pureko junk -y -j 4         # clean caches and leftovers, 4 at a time, no questions
+pureko dev --root ~/src     # look for projects only in ~/src
+pureko dev --min-idle 30    # only projects idle for 30 days
+```
+
+`pureko --help` lists the examples for your system.
+
+## For scripts and AI agents
 
 Three commands work without a screen:
 
 ```sh
 pureko trace paperboat            # everything Paperboat keeps on this Mac, read only
 pureko trace paperboat --json     # the same, for a program to read
-pureko trash <target>...          # move to the Trash, undoable
+pureko trash <target>...          # move to the Trash or Recycle Bin, undoable
 pureko delete <target>...         # delete for good
 ```
 
-`trace` takes an app name, a bundle id (`app.paperboat`) or an `.app` path, and still works once
-the app is gone: that is how leftovers are found. It lists the app, its folders in `~/Library`
-(also inside a vendor's folder, like `Application Support/Google/Chrome`), its login items,
-crash reports and privacy permissions (as `tcc:<bundle id>`), plus what needs your password
+`trace` (macOS) takes an app name, a bundle id (`app.paperboat`) or an `.app` path, and still
+works once the app is gone: that is how leftovers are found. It lists the app, its folders in
+`~/Library` (also inside a vendor's folder, like `Application Support/Google/Chrome`), its login
+items, crash reports and privacy permissions (as `tcc:<bundle id>`), plus what needs your password
 (installer receipts, `/Library`) as "left to you".
 
 ```
@@ -146,16 +282,18 @@ Left to you:
 Remove with `pureko trash <target>...` (undoable) or `pureko delete <target>...` (no undo).
 ```
 
-`trash` and `delete` print the plan and ask. Without a terminal they only preview, unless you add
-`--yes`. They are all or nothing: if one target is refused, nothing happens and every refusal is
-printed, so an app is never half removed. `delete` refuses ⚠ items (what you made or saved in an
-app) unless you add `--risky`.
+`trash` and `delete` take paths on both systems, and `trace` targets on a Mac. They print the plan
+and ask. Without a terminal they only preview, unless you add `--yes`. They are all or nothing: if
+one target is refused, nothing happens and every refusal is printed, so an app is never half
+removed. `delete` refuses ⚠ items (what you made or saved in an app) unless you add `--risky`.
 
-The skill (`skills/pureko/SKILL.md`, also built into the binary) teaches AI coding agents to
-preview first, show you the list, prefer the Trash and ask before anything risky.
-`pureko skill` puts it where Claude Code, Codex and agents reading `~/.agents/skills` look for
-it, for the ones you have; the installer runs it for you. A skill folder you linked there
-yourself is left as it is.
+### The agent skill
+
+The skill ([`skills/pureko/SKILL.md`](skills/pureko/SKILL.md), also built into the binary) teaches
+AI coding agents to preview first, show you the list, prefer the Trash and ask before anything
+risky. `pureko skill` puts it where Claude Code (`~/.claude/skills`), Codex (`~/.codex/skills`)
+and agents reading `~/.agents/skills` look for it, for the ones you have; the installers run it
+for you. A skill folder you linked there yourself is left as it is.
 
 ## Safety
 
@@ -164,57 +302,42 @@ script, or by an agent that read the wrong web page. So:
 
 - **One gate.** Every delete, from every screen and command, passes the same check right before it
   happens. The path must be absolute, without `..`, inside your home folder (or the per-user temp
-  folder, or `/Library/Logs` for crash reports), with no symlink anywhere on the way, so a swapped
-  link can't redirect it.
-- **Never**: your home folder, or the folders macOS expects in it (`~/Library`, `~/Documents`, ...)
-  themselves; `~/.ssh`, `~/.gnupg`, `~/Library/Keychains`; anything in `/System`. The scanners also
-  stay out of `~/Documents`, `~/Desktop`, `~/.config` and `~/Library/Mail`.
-- **Not as root.** pureko refuses to run under `sudo` and checks that `HOME` is a folder you own,
-  so a doctored environment can't widen what it may touch. The one thing that needs root, system
-  crash reports, asks for your password on the terminal and is skipped without one.
-- **Open apps are left alone**, and so are their files in `~/Library`.
-- **Permissions go only with their app.** `tcc:` targets are refused while the app is installed,
-  unless the app goes in the same command, so pureko can't quietly take Full Disk Access away from
-  your backup or security tool. macOS's own apps keep theirs.
-- **A record of everything removed**, in `~/Library/Application Support/pureko/history.log`: when,
-  what, how big, and whether from a terminal or not. pureko refuses to delete that folder.
+  folder, or on a Mac `/Library/Logs` for crash reports), with no symlink or junction anywhere on
+  the way, so a swapped link can't redirect it. On Windows, paths compare without regard to case,
+  so `~\.SSH` is still `~\.ssh`.
+- **Never**: your home folder, or the folders your system expects in it (`~/Library`,
+  `~/Documents`, `~\AppData`, `~\Downloads`, ...) themselves; your keys and passwords (`~/.ssh`,
+  `~/.gnupg`, `~/Library/Keychains`; on Windows also Credentials, Protect, Vault and
+  SystemCertificates in `AppData`); anything in `/System` or `C:\Windows`. The scanners also stay
+  out of `Documents`, `Desktop`, `.config`, OneDrive, `~/Library/Mail` and
+  `~\AppData\Local\Packages`.
+- **Not as root or administrator.** pureko refuses to run under `sudo` or in an elevated terminal,
+  and checks that your home folder is a real folder (on a Mac, one you own; on Windows, not a
+  system profile), so a doctored environment can't widen what it may touch. On a Mac the one
+  thing that needs root, system crash reports, asks for your password on the terminal and is
+  skipped without one.
+- **Open apps are left alone**, and so are their files: an open browser's cache waits until you
+  close it.
+- **Permissions go only with their app** (macOS). `tcc:` targets are refused while the app is
+  installed, unless the app goes in the same command, so pureko can't quietly take Full Disk
+  Access away from your backup or security tool. macOS's own apps keep theirs.
+- **A record of everything removed**: when, what, how big, and whether from a terminal or not (see
+  [Files pureko keeps](#files-pureko-keeps)). pureko refuses to delete it.
 - **File names can't fake the output.** Control characters in names are shown as `?`, so a crafted
   name can't recolour the screen or forge a line, and targets containing them are refused.
 - **No network, no telemetry, no daemon, no self-update.** It runs when you run it, and only then.
-- Tools that own a cache clean it themselves (`pnpm store prune`, `uv cache clean`, `go clean`), so
-  their locks are respected.
-
-Not cleaned on purpose: language packs inside apps (stripping them breaks the code signature),
-anything in `/System`, and anything you made, unless you mark it yourself.
 
 Found a way around any of this? See [SECURITY.md](SECURITY.md).
 
-## What the categories hold
+## Files pureko keeps
 
-Pick some with `--only`, for example `pureko junk --only cache,trash`.
-
-| Category | What | How it comes back |
+| | macOS | Windows |
 |---|---|---|
-| `dev` | `target/` next to a `Cargo.toml`; `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo` next to a `package.json`, in projects idle for `--min-idle` days | next build or install |
-| `cache` | bun, npm, pnpm, Yarn, uv, pip, Cargo registry and git checkouts, Go, Homebrew downloads | downloaded again when needed |
-| `app` | `~/Library/Caches/*` (not Apple's), `~/Library/Logs`, Electron cache folders | the app rebuilds them |
-| `system` | temp files untouched for a day, Xcode DerivedData and simulator caches, system crash reports | rebuilt, or not needed |
-| `browser` | old `code_sign_clone` copies Chrome, Brave, Edge, Helium and other Chromium browsers leave after updates | not needed |
-| `trash` | `~/.Trash` (through Finder if the terminal has no Full Disk Access) | gone |
-| `installers` | `.dmg`, `.pkg`, `.iso`, `.xip` in `~/Downloads`, never preselected | download again |
+| The program (installer) | `~/.pureko/bin/pureko` | `~\.pureko\bin\pureko.exe` |
+| Record of what it removed | `~/Library/Application Support/pureko/history.log` | `~\AppData\Local\pureko\history.log` |
+| Agent skill | `~/.claude/skills/pureko`, `~/.codex/skills/pureko`, `~/.agents/skills/pureko` | the same, under `~\` |
 
-Sizes marked `≤` are upper bounds (APFS clones share disk blocks). The real result is the
-`Free space A → B` line printed at the end.
-
-## Options
-
-```sh
-pureko -n                 # dry run: list what would go, delete nothing
-pureko junk -y            # no questions: clean what is selected by default
-pureko -j 8               # clean 8 items at a time (default: CPU cores)
-pureko dev --root ~/src   # look for projects only here (default: your home folder)
-pureko dev --min-idle 30  # a project counts as idle after 30 days (default 14)
-```
+When the record grows large it moves to `history.1.log` next to it and a new one starts.
 
 ## Development
 
@@ -224,8 +347,10 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-CI runs these on macOS, plus `cargo deny` for advisories and licenses. Releases are built by
-GitHub Actions from a tag, with signed build provenance.
+CI runs these on macOS and Windows, plus `cargo deny` for advisories and licenses. Releases are
+built by GitHub Actions from a `v*` tag: macOS, Windows x64 and Windows ARM64, each with a sha256
+and signed build provenance. Publishing a release also updates the Scoop manifest in
+[`bucket/pureko.json`](bucket/pureko.json).
 
 ## License
 

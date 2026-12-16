@@ -1,9 +1,10 @@
 //! Do it yourself: your folders, biggest first. Mark what you want gone, anywhere you like; at
-//! the end choose whether it goes to the Trash or is deleted for good. pureko doesn't decide
-//! what is junk here: it warns when a pick looks risky and the guard refuses what macOS needs.
+//! the end choose whether it goes to the Trash (Recycle Bin) or is deleted for good. pureko doesn't decide
+//! what is junk here: it warns when a pick looks risky and the guard refuses what the system needs.
 
 use crate::guard::Guard;
 use crate::model::{Action, Category, Item, human, tilde};
+use crate::platform::{self, Zone};
 use crate::size::disk_usage;
 use crate::ui::{Exit, Fate, TICK, draw_fate, fate_key, header, plural, spinner};
 use anyhow::Result;
@@ -16,9 +17,7 @@ use ratatui::{DefaultTerminal, Frame};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, Metadata};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime};
 
@@ -29,14 +28,10 @@ pub fn risk(path: &Path, meta: &Metadata, home: &Path) -> Option<&'static str> {
     let mut parts = rel.components().filter_map(|c| c.as_os_str().to_str());
     let first = parts.next()?;
     let second = parts.next();
-    match (first, second) {
-        ("Library", Some("Caches" | "Logs")) | (".Trash" | ".cache" | ".npm" | "Downloads", _) => return None,
-        ("Library", _) => return Some("app data and settings: an app may lose data or stop working"),
-        ("Documents" | "Desktop" | "Pictures" | "Movies" | "Music", _) => {
-            return Some("your own files: be sure you have a copy somewhere else");
-        }
-        (dot, _) if dot.starts_with('.') => return Some("settings or an installed tool: something may stop working"),
-        _ => {}
+    match platform::zone(first, second) {
+        Zone::Safe => return None,
+        Zone::Risky(why) => return Some(why),
+        Zone::Unknown => {}
     }
     if meta.is_dir() && path.join(".git").exists() {
         return Some("a project with its history (.git): work not pushed anywhere is lost");
@@ -88,8 +83,11 @@ impl Screen<'_> {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) => {
-                let why =
-                    if e.kind() == std::io::ErrorKind::PermissionDenied { "macOS doesn't let pureko look inside" } else { "can't open it" };
+                let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    "the system doesn't let pureko look inside"
+                } else {
+                    "can't open it"
+                };
                 self.flash = Some((why.to_string(), true));
                 return;
             }
@@ -100,7 +98,7 @@ impl Screen<'_> {
                 let path = e.path();
                 let meta = fs::symlink_metadata(&path).ok()?;
                 let dir = meta.is_dir();
-                let bytes = if dir { self.sizes.get(&path).copied() } else { Some(meta.blocks() * 512) };
+                let bytes = if dir { self.sizes.get(&path).copied() } else { Some(platform::allocated(&meta)) };
                 Some(Entry { name: e.file_name().to_string_lossy().into_owned(), risk: risk(&path, &meta, &self.home), path, dir, bytes })
             })
             .collect();
@@ -286,7 +284,7 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<
             KeyCode::Char(' ') => s.toggle(),
             KeyCode::Char('o') => {
                 if let Some(e) = s.entries.get(s.cursor) {
-                    let _ = Command::new("/usr/bin/open").arg("-R").arg(&e.path).output();
+                    platform::reveal(&e.path);
                 }
             }
             KeyCode::Char('d') if s.marks.is_empty() => s.flash = Some(("nothing marked yet: space marks a line".to_string(), false)),
@@ -341,7 +339,12 @@ fn draw(f: &mut Frame, s: &Screen<'_>) {
             (Ok(()), None) => lines.push(Line::from("Nothing here looks risky, but only you know if you still need it.").dark_gray()),
         }
         lines.push(
-            Line::from(if e.dir { "→ opens it to see what is inside · o shows it in Finder" } else { "o shows it in Finder" }).dark_gray(),
+            Line::from(format!(
+                "{}o shows it in {}",
+                if e.dir { "→ opens it to see what is inside · " } else { "" },
+                crate::platform::TEXT.files
+            ))
+            .dark_gray(),
         );
         let block = block.title(Line::from(format!(" {} ", e.name)).bold());
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), info);
@@ -369,7 +372,7 @@ fn draw(f: &mut Frame, s: &Screen<'_>) {
         "d".bold(),
         " done · ".dark_gray(),
         "o".bold(),
-        " Finder · ".dark_gray(),
+        format!(" {} · ", crate::platform::TEXT.files).dark_gray(),
         "q".bold(),
         if s.back { " back".dark_gray() } else { " quit".dark_gray() },
     ]);

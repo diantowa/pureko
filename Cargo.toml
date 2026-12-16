@@ -1,6 +1,6 @@
 [package]
 name = "pureko"
-description = "プレコ: frees disk space on a Mac. Dev junk, caches, apps and their leftovers, with a guard on every delete and a trace for agents."
+description = "プレコ: frees disk space on macOS and Windows. Dev junk, caches, apps and their leftovers, with a guard on every delete and a trace for agents."
 edition = "2024"
 rust-version = "1.88"
 version = "0.3.0"
@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/diantowa/pureko"
 homepage = "https://pureko.diantowa.com"
 readme = "README.md"
-keywords = ["cleanup", "disk", "macos", "uninstall", "cli"]
+keywords = ["cleanup", "disk", "macos", "windows", "cli"]
 categories = ["command-line-utilities", "filesystem"]
 include = ["/src", "/skills", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md", "/SECURITY.md"]
 
@@ -28,6 +28,9 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ratatui = "0.30.2"
 rayon = "1.12.0"
+
+[target.'cfg(windows)'.dependencies]
+trash = "5.4.0"
 
 [profile.release]
 lto = true

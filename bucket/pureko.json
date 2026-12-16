@@ -1,0 +1,32 @@
+{
+    "version": "0.0.0",
+    "description": "Frees disk space: build output, caches, temp files and old installers, with a guard that keeps your data safe.",
+    "homepage": "https://pureko.diantowa.com",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/diantowa/pureko/releases/download/v0.0.0/pureko-v0.0.0-windows-x64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "arm64": {
+            "url": "https://github.com/diantowa/pureko/releases/download/v0.0.0/pureko-v0.0.0-windows-arm64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "bin": "pureko.exe",
+    "post_install": "& \"$dir\\pureko.exe\" skill",
+    "notes": "Remove the agent skill before you uninstall: pureko skill --remove",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/diantowa/pureko/releases/download/v$version/pureko-v$version-windows-x64.zip",
+                "hash": { "url": "$url.sha256" }
+            },
+            "arm64": {
+                "url": "https://github.com/diantowa/pureko/releases/download/v$version/pureko-v$version-windows-arm64.zip",
+                "hash": { "url": "$url.sha256" }
+            }
+        }
+    }
+}

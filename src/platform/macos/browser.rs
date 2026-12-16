@@ -1,8 +1,8 @@
 //! Chromium browsers re-sign themselves into `$DARWIN_USER_DIR/../X/<bundle-id>.code_sign_clone/`
 //! on every launch after an update and often never clean up the old copies.
 
-use super::Ctx;
 use crate::model::{Action, Category, Item};
+use crate::scan::Ctx;
 use std::fs;
 
 /// (bundle id, app name as it appears in its executable path)

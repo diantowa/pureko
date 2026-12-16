@@ -2,6 +2,7 @@
 
 use super::Ctx;
 use crate::model::{Action, Category, Item, tilde};
+use crate::platform::SKIP_IN_HOME;
 use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,10 +20,6 @@ const ARTIFACTS: &[(&str, &str)] = &[
 
 /// Deep enough for ~/Spaces/<group>/<client>/<repo>/apps/<app>/node_modules.
 const MAX_DEPTH: usize = 8;
-
-/// Home folders that hold no projects but hundreds of thousands of files.
-/// `go` is the module cache: its sources ship their own package.json files.
-const SKIP_IN_HOME: &[&str] = &["Library", "Pictures", "Music", "Movies", "Applications", "Public", "go"];
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
     ctx.roots

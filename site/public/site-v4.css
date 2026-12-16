@@ -80,7 +80,7 @@ button { font: inherit; color: inherit; }
 .mk > .wrap::before { left: -3px; }
 .mk > .wrap::after { right: -3px; }
 
-.kicker {
+.kicker { text-wrap: balance;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -169,6 +169,41 @@ h1 {
 }
 h1 .lead { display: block; color: var(--fg-3); }
 .sub { max-width: 620px; margin: 28px auto 0; font-size: 18px; line-height: 28px; color: var(--fg-2); text-wrap: pretty; }
+
+/* Which system's commands and screens show: os-v1.js decides before paint, the picker changes
+   it. Without scripts both installs show, the Mac's screens only. */
+html[data-system="mac"] [data-only="win"],
+html[data-system="win"] [data-only="mac"],
+html:not([data-system]) [data-only="win"]:not(.install, .meta),
+html:not([data-system]) .pick { display: none !important; }
+
+.get { margin-top: 40px; }
+.pick {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #121211;
+  box-shadow: inset 0 0 0 .5px var(--line);
+}
+.pick button {
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-3);
+  font: 400 12px/1 var(--mono);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease), transform 150ms var(--ease);
+}
+.pick button:active { transform: scale(.97); }
+.pick [aria-pressed="true"] { background: #1d1d1c; color: var(--fg); box-shadow: 0 0 0 .5px #3c3c38, 0 1px 2px 0 rgb(0 0 0 / .5); }
+@media (hover: hover) and (pointer: fine) { .pick [aria-pressed="false"]:hover { color: var(--fg-2); } }
+.get .install { margin-top: 16px; }
+.get .install + .install { margin-top: 12px; }
 
 .install {
   display: flex;
@@ -370,6 +405,7 @@ h1 .lead { display: block; color: var(--fg-3); }
 .chip { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--raise); box-shadow: 0 0 0 .5px var(--edge-c), 0 1px 2px 0 rgb(0 0 0 / .5); }
 .chip svg { width: 18px; height: 18px; fill: none; stroke: var(--fg-2); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .cell h3 { margin: 32px 0 10px; font: 500 22px/28px var(--display); letter-spacing: -.02em; }
+.cell h3 .only { margin-left: 10px; padding: 4px 7px; border-radius: 6px; background: var(--raise); box-shadow: 0 0 0 .5px var(--edge-c); font: 400 10.5px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); vertical-align: 5px; }
 .cell h3 .n { margin-right: 10px; font: 400 12px/1 var(--mono); color: var(--accent); vertical-align: 3px; }
 .cell p { flex: 1; font-size: 15px; line-height: 24px; color: var(--fg-2); }
 .cell > code { align-self: flex-start; margin-top: 24px; padding: 5px 9px; border-radius: 7px; background: var(--raise); box-shadow: 0 0 0 .5px var(--edge-c); font-size: 12.5px; line-height: 16px; }
@@ -442,7 +478,7 @@ h1 .lead { display: block; color: var(--fg-3); }
 .cta .wrap { padding-top: 168px; padding-bottom: 168px; text-align: center; }
 .cta .kicker { justify-content: center; }
 .cta h2 { margin-top: 24px; font-size: clamp(44px, 6.4vw, 84px); line-height: .98; letter-spacing: -.045em; }
-.cta .install { margin-top: 40px; }
+
 .steps { display: flex; justify-content: center; gap: 36px; margin-top: 36px; font-size: 15px; color: var(--fg-2); }
 .steps li { display: flex; align-items: center; gap: 10px; }
 .steps .n { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--raise); box-shadow: 0 0 0 .5px var(--edge-c); font: 400 11px/1 var(--mono); color: var(--accent); }
@@ -489,7 +525,7 @@ h1 .lead { display: block; color: var(--fg-3); }
   .term.typing .t-l { visibility: hidden; }
   .term.typing .t-l.on { visibility: visible; }
   .t-l.typing .t-c { clip-path: inset(0 calc(100% - var(--n, 0) * 1ch) 0 0); }
-  .t-l.typing::after { content: ""; position: absolute; top: .22em; left: calc((var(--n, 0) + 2) * 1ch); width: 1ch; height: 1.18em; background: #d6d6d6; }
+  .t-l.typing::after { content: ""; position: absolute; top: .22em; left: calc((var(--n, 0) + var(--p, 2)) * 1ch); width: 1ch; height: 1.18em; background: #d6d6d6; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -538,6 +574,7 @@ h1 .lead { display: block; color: var(--fg-3); }
   }
   .install code::-webkit-scrollbar { display: none; }
   .install .btn { width: 100%; height: 44px; }
+  .pick button { height: 38px; padding: 0 18px; font-size: 13px; }
   .meta { font-size: 15px; line-height: 26px; }
   .meta .sep { margin: 0 8px; }
   .meta .sep:first-of-type { display: block; width: auto; height: 4px; margin: 0; background: none; }
