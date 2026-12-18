@@ -256,6 +256,7 @@ fn event_loop(
         }
         *flash = None;
         let last = entries.len().saturating_sub(1);
+        let vim = cfg.keymap.is_vim();
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(MenuOut::Quit),
             KeyCode::Char('q') | KeyCode::Esc => return Ok(MenuOut::Quit),
@@ -264,9 +265,16 @@ fn event_loop(
                 return Ok(MenuOut::Refresh);
             }
             KeyCode::Char(':') => palette = Some(Palette::new()),
-            KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => *cursor = (*cursor + 1).min(last),
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+            KeyCode::Up => *cursor = cursor.saturating_sub(1),
+            KeyCode::Char('k') if vim => *cursor = cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Tab => *cursor = (*cursor + 1).min(last),
+            KeyCode::Char('j') if vim => *cursor = (*cursor + 1).min(last),
+            KeyCode::Enter | KeyCode::Right => {
+                if let Some(e) = entries.get(*cursor) {
+                    return Ok(MenuOut::Done(e.mode));
+                }
+            }
+            KeyCode::Char('l') if vim => {
                 if let Some(e) = entries.get(*cursor) {
                     return Ok(MenuOut::Done(e.mode));
                 }

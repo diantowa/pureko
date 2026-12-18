@@ -5,10 +5,13 @@
 //! bundle + every Library leftover, with no truncation) and drill into large folders to see what
 //! takes up the space.
 
+use crate::config::Config;
 use crate::diy::{bar, risk};
 use crate::guard::Guard;
 use crate::model::{Action, Category, Item, human, tilde};
+use crate::palette::{Outcome as PaletteOutcome, Palette, run_update_pause};
 use crate::platform;
+use crate::setup;
 use crate::size::disk_usage;
 use crate::ui::{Exit, Fate, MouseGuard, TICK, draw_fate, fate_key, header, plural, spinner, table_row_at};
 use anyhow::Result;
@@ -206,6 +209,7 @@ struct Screen<'a> {
     reviewing: bool,
     /// App index awaiting explicit confirmation before quitting/killing its running process.
     quitting: Option<usize>,
+    palette: Option<Palette>,
     flash: Option<String>,
     tick: usize,
     free: Option<u64>,
@@ -257,7 +261,8 @@ impl Screen<'_> {
     fn toggle_app(&mut self, advance: bool) {
         let Some(app) = self.apps.get(self.cursor) else { return };
         if app.running {
-            self.flash = Some(format!("{} is open: press K to quit it (asks first), or quit it and press r", app.name));
+            // Option A: trying to select a running app directly asks whether to quit it first.
+            self.quitting = Some(self.cursor);
             return;
         }
         let app_path = app.path.clone();
@@ -411,7 +416,7 @@ impl Screen<'_> {
         let app_idx = detail.app_idx;
         let Some(app) = self.apps.get(app_idx) else { return };
         if app.running {
-            self.flash = Some(format!("{} is open: press K to quit it (asks first), or quit it and press r", app.name));
+            self.quitting = Some(app_idx);
             return;
         }
         if self.picked.get(app_idx).copied().unwrap_or(false) {
@@ -480,10 +485,10 @@ impl Screen<'_> {
         self.free = platform::free_space(&self.home);
     }
 
-    fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<Exit<Fate>> {
+    fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<UninstallOut> {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                if self.reviewing || self.quitting.is_some() {
+                if self.reviewing || self.quitting.is_some() || self.palette.is_some() {
                     return None;
                 }
                 if let Some(detail) = &mut self.detail {
@@ -495,7 +500,7 @@ impl Screen<'_> {
                 }
             }
             MouseEventKind::ScrollDown => {
-                if self.reviewing || self.quitting.is_some() {
+                if self.reviewing || self.quitting.is_some() || self.palette.is_some() {
                     return None;
                 }
                 if let Some(detail) = &mut self.detail {
@@ -509,7 +514,9 @@ impl Screen<'_> {
                 }
             }
             MouseEventKind::Down(MouseButton::Right) => {
-                if self.reviewing {
+                if self.palette.is_some() {
+                    self.palette = None;
+                } else if self.reviewing {
                     self.reviewing = false;
                 } else if self.quitting.is_some() {
                     self.quitting = None;
@@ -517,11 +524,11 @@ impl Screen<'_> {
                 } else if self.detail.is_some() {
                     self.detail_up();
                 } else {
-                    return Some(Exit::Back);
+                    return Some(UninstallOut::Back);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.reviewing || self.quitting.is_some() {
+                if self.reviewing || self.quitting.is_some() || self.palette.is_some() {
                     return None;
                 }
                 self.flash = None;
@@ -561,8 +568,23 @@ impl Screen<'_> {
     }
 }
 
+enum UninstallOut {
+    Done(Fate),
+    Back,
+    Quit,
+    RunSetup,
+    RunUpdate,
+}
+
 /// `Exit::Done` carries what to delete, already set to the Trash or to delete for good.
-pub fn choose(home: &Path, guard: &Guard, procs: Option<Vec<String>>, free: Option<u64>, back: bool) -> Result<Exit<Vec<Item>>> {
+pub fn choose(
+    home: &Path,
+    guard: &Guard,
+    procs: Option<Vec<String>>,
+    free: Option<u64>,
+    back: bool,
+    cfg: &mut Config,
+) -> Result<Exit<Vec<Item>>> {
     let rx = start(home.to_path_buf(), procs);
     let (size_tx, size_rx) = mpsc::channel();
     let mut s = Screen {
@@ -578,6 +600,7 @@ pub fn choose(home: &Path, guard: &Guard, procs: Option<Vec<String>>, free: Opti
         size_tx,
         reviewing: false,
         quitting: None,
+        palette: None,
         flash: None,
         tick: 0,
         free,
@@ -587,15 +610,27 @@ pub fn choose(home: &Path, guard: &Guard, procs: Option<Vec<String>>, free: Opti
         table_state: TableState::default(),
         table_area: Rect::default(),
     };
-    let mut terminal = ratatui::init();
-    let mouse = MouseGuard::enable();
-    let result = event_loop(&mut terminal, &mut s, &rx, &size_rx);
-    drop(mouse);
-    ratatui::restore();
-    let fate = match result? {
-        Exit::Done(fate) => fate,
-        Exit::Back => return Ok(Exit::Back),
-        Exit::Quit => return Ok(Exit::Quit),
+    let fate = loop {
+        let mut terminal = ratatui::init();
+        let mouse = MouseGuard::enable();
+        let result = event_loop(&mut terminal, &mut s, &rx, &size_rx, cfg);
+        drop(mouse);
+        ratatui::restore();
+        match result? {
+            UninstallOut::Done(fate) => break fate,
+            UninstallOut::Back => return Ok(Exit::Back),
+            UninstallOut::Quit => return Ok(Exit::Quit),
+            UninstallOut::RunSetup => {
+                let _ = setup::run(home, true);
+                *cfg = crate::config::load(home);
+                s.refresh_running();
+                s.flash = Some("setup updated".to_string());
+            }
+            UninstallOut::RunUpdate => {
+                run_update_pause(home);
+                s.flash = Some("returned from update".to_string());
+            }
+        }
     };
     let action = match fate {
         Fate::Trash => Action::Trash,
@@ -648,7 +683,8 @@ fn event_loop(
     s: &mut Screen<'_>,
     rx: &Receiver<Found>,
     size_rx: &Receiver<(PathBuf, u64)>,
-) -> Result<Exit<Fate>> {
+    cfg: &mut Config,
+) -> Result<UninstallOut> {
     loop {
         while let Ok(found) = rx.try_recv() {
             match found {
@@ -659,7 +695,7 @@ fn event_loop(
         while let Ok((path, bytes)) = size_rx.try_recv() {
             s.sized(path, bytes);
         }
-        terminal.draw(|f| draw(f, s))?;
+        terminal.draw(|f| draw(f, s, cfg))?;
         let wait = if s.scanning || !s.sizing.is_empty() { TICK } else { Duration::from_secs(3600) };
         if !event::poll(wait)? {
             s.tick = s.tick.wrapping_add(1);
@@ -672,7 +708,7 @@ fn event_loop(
                 }
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                if let Some(out) = handle_key(s, key.code, key.modifiers) {
+                if let Some(out) = handle_key(s, key.code, key.modifiers, cfg) {
                     return Ok(out);
                 }
             }
@@ -681,18 +717,43 @@ fn event_loop(
     }
 }
 
-fn handle_key(s: &mut Screen<'_>, code: KeyCode, mods: KeyModifiers) -> Option<Exit<Fate>> {
+fn handle_key(s: &mut Screen<'_>, code: KeyCode, mods: KeyModifiers, cfg: &mut Config) -> Option<UninstallOut> {
+    if let Some(p) = &mut s.palette {
+        match p.handle(code, mods, &s.home, cfg) {
+            PaletteOutcome::Stay => {}
+            PaletteOutcome::Close(msg) => {
+                s.palette = None;
+                s.flash = msg;
+            }
+            PaletteOutcome::Rescan(msg) => {
+                s.palette = None;
+                s.refresh_running();
+                s.flash = msg.or_else(|| Some("Refreshed running apps.".to_string()));
+            }
+            PaletteOutcome::RunSetup => {
+                s.palette = None;
+                return Some(UninstallOut::RunSetup);
+            }
+            PaletteOutcome::RunUpdate => {
+                s.palette = None;
+                return Some(UninstallOut::RunUpdate);
+            }
+        }
+        return None;
+    }
     if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
-        return Some(Exit::Quit);
+        return Some(UninstallOut::Quit);
     }
     if s.reviewing {
         match fate_key(code) {
-            Some(Some(fate)) => return Some(Exit::Done(fate)),
+            Some(Some(fate)) => return Some(UninstallOut::Done(fate)),
             Some(None) => s.reviewing = false,
             None => {}
         }
         return None;
     }
+    let vim = cfg.keymap.is_vim();
+    let quit_key = if vim { "K" } else { "k" };
     if let Some(idx) = s.quitting.take() {
         let force = matches!(code, KeyCode::Char('F'));
         let confirmed = force || matches!(code, KeyCode::Char('y' | 'Y'));
@@ -703,9 +764,9 @@ fn handle_key(s: &mut Screen<'_>, code: KeyCode, mods: KeyModifiers) -> Option<E
             let still_open = s.apps.get(idx).is_some_and(|a| a.running);
             s.flash = Some(match (stopped, still_open, force) {
                 (_, false, _) => format!("Stopped {name} — press space to select it."),
-                (true, true, false) => format!("{name} is still running — press K then F to force kill."),
+                (true, true, false) => format!("{name} is still running — press {quit_key} then F to force kill."),
                 (_, true, true) => format!("Couldn't stop {name} (may be a system/root helper; quit it manually)."),
-                (false, true, false) => format!("Couldn't quit {name} — press K then F to force kill."),
+                (false, true, false) => format!("Couldn't quit {name} — press {quit_key} then F to force kill."),
             });
         } else {
             s.flash = Some("Cancelled.".to_string());
@@ -715,19 +776,30 @@ fn handle_key(s: &mut Screen<'_>, code: KeyCode, mods: KeyModifiers) -> Option<E
     s.flash = None;
 
     if s.detail.is_some() {
-        return handle_detail_key(s, code);
+        return handle_detail_key(s, code, vim);
     }
 
     let last = s.apps.len().saturating_sub(1);
-    s.moved |= matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j' | 'g' | 'G' | ' ') | KeyCode::Home | KeyCode::End);
+    s.moved |= matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Char(' ') | KeyCode::Home | KeyCode::End)
+        || (vim && matches!(code, KeyCode::Char('k' | 'j' | 'g' | 'G')));
     match code {
-        KeyCode::Char('q') | KeyCode::Esc => return Some(Exit::Back),
-        KeyCode::Up | KeyCode::Char('k') => s.cursor = s.cursor.saturating_sub(1),
-        KeyCode::Down | KeyCode::Char('j') => s.cursor = (s.cursor + 1).min(last),
-        KeyCode::Home | KeyCode::Char('g') => s.cursor = 0,
-        KeyCode::End | KeyCode::Char('G') => s.cursor = last,
+        KeyCode::Char('q') | KeyCode::Esc => return Some(UninstallOut::Back),
+        KeyCode::Char(':') => s.palette = Some(Palette::new()),
+        KeyCode::Up => s.cursor = s.cursor.saturating_sub(1),
+        KeyCode::Char('k') if vim => s.cursor = s.cursor.saturating_sub(1),
+        KeyCode::Down => s.cursor = (s.cursor + 1).min(last),
+        KeyCode::Char('j') if vim => s.cursor = (s.cursor + 1).min(last),
+        KeyCode::Home => s.cursor = 0,
+        KeyCode::Char('g') if vim => s.cursor = 0,
+        KeyCode::End => s.cursor = last,
+        KeyCode::Char('G') if vim => s.cursor = last,
         KeyCode::Char(' ') => s.toggle_app(true),
-        KeyCode::Right | KeyCode::Char('l') => {
+        KeyCode::Right => {
+            if s.cursor < s.apps.len() {
+                s.open_detail(s.cursor);
+            }
+        }
+        KeyCode::Char('l') if vim => {
             if s.cursor < s.apps.len() {
                 s.open_detail(s.cursor);
             }
@@ -738,6 +810,7 @@ fn handle_key(s: &mut Screen<'_>, code: KeyCode, mods: KeyModifiers) -> Option<E
             }
         }
         KeyCode::Char('K') => request_quit(s),
+        KeyCode::Char('k') if !vim => request_quit(s),
         KeyCode::Char('r') => {
             s.refresh_running();
             s.flash = Some("Refreshed running apps.".to_string());
@@ -756,40 +829,63 @@ fn handle_key(s: &mut Screen<'_>, code: KeyCode, mods: KeyModifiers) -> Option<E
     None
 }
 
-fn handle_detail_key(s: &mut Screen<'_>, code: KeyCode) -> Option<Exit<Fate>> {
+fn handle_detail_key(s: &mut Screen<'_>, code: KeyCode, vim: bool) -> Option<UninstallOut> {
     let last = s.detail.as_ref().map_or(0, |d| d.entries.len().saturating_sub(1));
     if let Some(detail) = &mut s.detail {
-        detail.moved |=
-            matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j' | 'g' | 'G' | ' ') | KeyCode::Home | KeyCode::End);
+        detail.moved |= matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Char(' ') | KeyCode::Home | KeyCode::End)
+            || (vim && matches!(code, KeyCode::Char('k' | 'j' | 'g' | 'G')));
     }
     match code {
-        KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace | KeyCode::Esc => s.detail_up(),
+        KeyCode::Left | KeyCode::Backspace | KeyCode::Esc => s.detail_up(),
+        KeyCode::Char('h') if vim => s.detail_up(),
+        KeyCode::Char(':') => s.palette = Some(Palette::new()),
         KeyCode::Char('q') => {
             if let Some(detail) = s.detail.take() {
                 s.cursor = detail.app_idx.min(s.apps.len().saturating_sub(1));
             }
         }
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Up => {
             if let Some(detail) = &mut s.detail {
                 detail.cursor = detail.cursor.saturating_sub(1);
             }
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Char('k') if vim => {
+            if let Some(detail) = &mut s.detail {
+                detail.cursor = detail.cursor.saturating_sub(1);
+            }
+        }
+        KeyCode::Down => {
             if let Some(detail) = &mut s.detail {
                 detail.cursor = (detail.cursor + 1).min(last);
             }
         }
-        KeyCode::Home | KeyCode::Char('g') => {
+        KeyCode::Char('j') if vim => {
+            if let Some(detail) = &mut s.detail {
+                detail.cursor = (detail.cursor + 1).min(last);
+            }
+        }
+        KeyCode::Home => {
             if let Some(detail) = &mut s.detail {
                 detail.cursor = 0;
             }
         }
-        KeyCode::End | KeyCode::Char('G') => {
+        KeyCode::Char('g') if vim => {
+            if let Some(detail) = &mut s.detail {
+                detail.cursor = 0;
+            }
+        }
+        KeyCode::End => {
             if let Some(detail) = &mut s.detail {
                 detail.cursor = last;
             }
         }
-        KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => s.detail_enter(),
+        KeyCode::Char('G') if vim => {
+            if let Some(detail) = &mut s.detail {
+                detail.cursor = last;
+            }
+        }
+        KeyCode::Right | KeyCode::Enter => s.detail_enter(),
+        KeyCode::Char('l') if vim => s.detail_enter(),
         KeyCode::Char(' ') => s.toggle_detail(true),
         KeyCode::Char('o') => {
             if let Some(path) = s.detail.as_ref().and_then(|d| d.entries.get(d.cursor)).map(|e| e.path.clone()) {
@@ -797,6 +893,7 @@ fn handle_detail_key(s: &mut Screen<'_>, code: KeyCode) -> Option<Exit<Fate>> {
             }
         }
         KeyCode::Char('K') => request_quit(s),
+        KeyCode::Char('k') if !vim => request_quit(s),
         KeyCode::Char('r') => {
             s.refresh_running();
             s.flash = Some("Refreshed running apps.".to_string());
@@ -825,18 +922,22 @@ fn request_quit(s: &mut Screen<'_>) {
     }
 }
 
-fn draw(f: &mut Frame, s: &mut Screen<'_>) {
+fn draw(f: &mut Frame, s: &mut Screen<'_>, cfg: &Config) {
+    let quit_key = if cfg.keymap.is_vim() { "K" } else { "k" };
     if s.detail.is_some() {
-        draw_detail(f, s);
+        draw_detail(f, s, quit_key);
     } else {
-        draw_apps(f, s);
+        draw_apps(f, s, quit_key);
     }
     if s.reviewing {
         draw_review(f, s);
     }
+    if let Some(p) = &s.palette {
+        p.draw(f, cfg);
+    }
 }
 
-fn draw_apps(f: &mut Frame, s: &mut Screen<'_>) {
+fn draw_apps(f: &mut Frame, s: &mut Screen<'_>, quit_key: &'static str) {
     let [head, body, info, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(7), Constraint::Length(3)]).areas(f.area());
     let progress = if s.scanning {
@@ -881,7 +982,10 @@ fn draw_apps(f: &mut Frame, s: &mut Screen<'_>) {
         let mut lines =
             vec![Line::from(vec!["App:   ".dark_gray(), tilde(&app.path, &s.home).into(), format!("  {}", human(app.bytes)).dark_gray()])];
         if app.running {
-            lines.push(Line::from("Open right now. Press K to quit (asks first), or enter/→ to inspect its files.").yellow());
+            lines.push(
+                Line::from(format!("Open right now. Press {quit_key} or space to quit (asks first), or enter/→ to inspect files."))
+                    .yellow(),
+            );
         }
         if app.leftovers.is_empty() {
             lines.push(Line::from("Leaves nothing behind in your Library.").dark_gray());
@@ -902,10 +1006,10 @@ fn draw_apps(f: &mut Frame, s: &mut Screen<'_>) {
         f.render_widget(block, info);
     }
 
-    draw_footer(f, s, foot, false);
+    draw_footer(f, s, foot, false, quit_key);
 }
 
-fn draw_detail(f: &mut Frame, s: &mut Screen<'_>) {
+fn draw_detail(f: &mut Frame, s: &mut Screen<'_>, quit_key: &'static str) {
     let [head, crumb, body, info, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Length(2), Constraint::Fill(1), Constraint::Length(5), Constraint::Length(3)])
             .areas(f.area());
@@ -918,7 +1022,7 @@ fn draw_detail(f: &mut Frame, s: &mut Screen<'_>) {
     let whole_picked = s.picked.get(app_idx).copied().unwrap_or(false);
 
     let badge = if app_running {
-        format!("  ·  Uninstall · {app_name} · open (K to quit)").yellow()
+        format!("  ·  Uninstall · {app_name} · open ({quit_key} to quit)").yellow()
     } else {
         format!("  ·  Uninstall · {app_name} · {}", human(app_total)).cyan()
     };
@@ -981,7 +1085,9 @@ fn draw_detail(f: &mut Frame, s: &mut Screen<'_>) {
     if let Some(e) = detail.entries.get(detail.cursor) {
         let mut lines = vec![Line::from(vec!["Path:  ".dark_gray(), tilde(&e.path, &s.home).into()])];
         if app_running {
-            lines.push(Line::from("App is open right now. Press K to quit it (asks first) before removing anything.").yellow());
+            lines.push(
+                Line::from(format!("App is open right now. Press {quit_key} or space to quit it (asks first) before removing.")).yellow(),
+            );
         } else {
             match (s.guard.check_pick(&e.path), e.risk) {
                 (Err(why), _) => lines.push(Line::from(format!("Read-only here ({why:#}).")).dark_gray()),
@@ -1002,10 +1108,10 @@ fn draw_detail(f: &mut Frame, s: &mut Screen<'_>) {
         f.render_widget(block.title(" empty folder ".dark_gray()), info);
     }
 
-    draw_footer(f, s, foot, true);
+    draw_footer(f, s, foot, true, quit_key);
 }
 
-fn draw_footer(f: &mut Frame, s: &Screen<'_>, foot: Rect, in_detail: bool) {
+fn draw_footer(f: &mut Frame, s: &Screen<'_>, foot: Rect, in_detail: bool, quit_key: &'static str) {
     let (apps, items, bytes, unknown) = s.selection();
     let status = if let Some(idx) = s.quitting
         && let Some(app) = s.apps.get(idx)
@@ -1018,9 +1124,9 @@ fn draw_footer(f: &mut Frame, s: &Screen<'_>, foot: Rect, in_detail: bool) {
         Line::from(format!(" {msg}")).yellow()
     } else if apps + items == 0 {
         if in_detail {
-            Line::from(" Inspect folders with enter/→, mark pieces with space, then press d to remove.").dark_gray()
+            Line::from(" Enter/→ opens folders · space marks pieces · d removes.").dark_gray()
         } else {
-            Line::from(" Press enter to inspect an app, or space to select it. Nothing goes before you choose how.").dark_gray()
+            Line::from(" Enter = details · space = select. Nothing goes before you choose how.").dark_gray()
         }
     } else {
         let mut parts = Vec::new();
@@ -1046,10 +1152,12 @@ fn draw_footer(f: &mut Frame, s: &Screen<'_>, foot: Rect, in_detail: bool) {
             " mark · ".dark_gray(),
             "d".bold(),
             " remove · ".dark_gray(),
-            "K".bold(),
+            quit_key.bold(),
             " quit app · ".dark_gray(),
             "o".bold(),
-            format!(" {}", platform::TEXT.files).dark_gray(),
+            format!(" {} · ", platform::TEXT.files).dark_gray(),
+            ":".bold(),
+            " settings".dark_gray(),
         ])
     } else {
         Line::from(vec![
@@ -1059,10 +1167,12 @@ fn draw_footer(f: &mut Frame, s: &Screen<'_>, foot: Rect, in_detail: bool) {
             " select · ".dark_gray(),
             "d".bold(),
             " remove · ".dark_gray(),
-            "K".bold(),
+            quit_key.bold(),
             " quit app · ".dark_gray(),
             "r".bold(),
             " refresh · ".dark_gray(),
+            ":".bold(),
+            " settings · ".dark_gray(),
             "q".bold(),
             if s.back { " back".dark_gray() } else { " quit".dark_gray() },
         ])

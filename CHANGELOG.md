@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.2
+
+- Configurable `keymap` setting (`standard` default, `vim` opt-in) in `config.toml`, `pureko setup`
+  onboarding, `:` settings palette (`:keymap standard` / `:keymap vim`), and `pureko config keymap`:
+  - `standard` (default): arrow keys & mouse across all screens; lowercase `k` (or `K`) quits
+    running apps in `pureko uninstall` without conflicting with Vim `k` (Up).
+  - `vim` (opt-in): enables `h`/`j`/`k`/`l`/`g`/`G` navigation everywhere; `Shift+K` quits running
+    apps in `pureko uninstall`.
+- Pressing `space` (or clicking the checkbox) on a running app in `pureko uninstall` now directly
+  opens the confirmed `Quit <App>?` prompt (`y` graceful quit, `F` force kill, any other key
+  cancels) instead of only flashing a hint.
+- Added the `:` settings & commands palette to `pureko uninstall` and `pureko diy` as well (with
+  scrollable palette rendering on short terminals).
+
 ## 0.3.1
 
 - TUI refresh (`r` / `:refresh`): re-scans running processes, free disk space and config thresholds

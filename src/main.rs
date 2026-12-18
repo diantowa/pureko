@@ -533,18 +533,18 @@ impl Env {
         Ok(Flow::Finished)
     }
 
-    fn uninstall(&self, back: bool) -> Result<Flow> {
+    fn uninstall(&mut self, back: bool) -> Result<Flow> {
         let guard = self.guard();
-        match uninstall::choose(&self.home, &guard, platform::processes(), self.free(), back)? {
+        match uninstall::choose(&self.home, &guard, platform::processes(), self.free(), back, &mut self.cfg)? {
             Exit::Done(items) => self.execute(items, &[]).map(|()| Flow::Finished),
             Exit::Back => Ok(Flow::Back),
             Exit::Quit => Ok(Flow::Quit),
         }
     }
 
-    fn diy(&self, start: &Path, back: bool) -> Result<Flow> {
+    fn diy(&mut self, start: &Path, back: bool) -> Result<Flow> {
         let guard = self.guard();
-        match diy::choose(start, &self.home, &guard, self.free(), back)? {
+        match diy::choose(start, &self.home, &guard, self.free(), back, &mut self.cfg)? {
             Exit::Done(items) => self.execute(items, &[]).map(|()| Flow::Finished),
             Exit::Back => Ok(Flow::Back),
             Exit::Quit => Ok(Flow::Quit),

@@ -358,18 +358,25 @@ impl App {
             return matches!(code, KeyCode::Char('y' | 'Y') | KeyCode::Enter).then_some(Out::Clean);
         }
         self.flash = None;
+        let vim = cfg.keymap.is_vim();
         match code {
             KeyCode::Char('q') | KeyCode::Esc => return Some(Out::Back),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('r') => return Some(Out::Refresh),
             KeyCode::Char(':') => self.palette = Some(Palette::new()),
-            KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
-            KeyCode::Home | KeyCode::Char('g') => self.cursor = 0,
-            KeyCode::End | KeyCode::Char('G') => self.move_by(isize::MAX),
+            KeyCode::Up => self.move_by(-1),
+            KeyCode::Char('k') if vim => self.move_by(-1),
+            KeyCode::Down => self.move_by(1),
+            KeyCode::Char('j') if vim => self.move_by(1),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::Char('g') if vim => self.cursor = 0,
+            KeyCode::End => self.move_by(isize::MAX),
+            KeyCode::Char('G') if vim => self.move_by(isize::MAX),
             KeyCode::Char(' ') => self.toggle(),
-            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.set_open(true),
-            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => self.set_open(false),
+            KeyCode::Right | KeyCode::Tab => self.set_open(true),
+            KeyCode::Char('l') if vim => self.set_open(true),
+            KeyCode::Left | KeyCode::BackTab => self.set_open(false),
+            KeyCode::Char('h') if vim => self.set_open(false),
             KeyCode::Char('a') => {
                 let on = !self.groups.iter().all(|g| g.check() == Check::All);
                 self.groups.iter_mut().for_each(|g| g.set_all(on));
@@ -656,7 +663,7 @@ fn draw(f: &mut Frame, app: &mut App, cfg: &Config, newer: Option<&str>) {
     f.render_widget(Paragraph::new(vec![Line::default(), status, keys]), foot);
 
     if app.help {
-        draw_help(f, app.back);
+        draw_help(f, app.back, cfg.keymap.is_vim());
     }
     if let Some(p) = &app.palette {
         p.draw(f, cfg);
@@ -738,7 +745,7 @@ fn unique_reasons(group: &Group) -> String {
     reasons.join(", ")
 }
 
-fn draw_help(f: &mut Frame, back: bool) {
+fn draw_help(f: &mut Frame, back: bool, vim: bool) {
     let text = vec![
         Line::from("How it works".bold()),
         Line::from("pureko found files that are safe to delete. The checked ones go when you press"),
@@ -747,11 +754,15 @@ fn draw_help(f: &mut Frame, back: bool) {
         Line::from("Keys".bold()),
         Line::from("  enter      clean what is selected"),
         Line::from("  space      select or unselect the line (a whole group on its title)"),
-        Line::from("  → / ←      show or hide the items of a group"),
-        Line::from("  ↑ / ↓      move (or j / k)"),
+        Line::from(if vim {
+            "  → / ←      show or hide the items of a group (or l / h)"
+        } else {
+            "  → / ←      show or hide the items of a group"
+        }),
+        Line::from(if vim { "  ↑ / ↓      move (or j / k)" } else { "  ↑ / ↓      move" }),
         Line::from("  a          select everything / nothing"),
         Line::from("  r          refresh scan (re-check running apps & disk)"),
-        Line::from("  :          settings & commands palette"),
+        Line::from("  :          settings & commands palette (level, keymap, update…)"),
         Line::from("  mouse      scroll to move · click to select/expand · right-click back"),
         Line::from(if back { "  q / esc    back to the menu, nothing deleted" } else { "  q / esc    quit without deleting anything" }),
         Line::default(),

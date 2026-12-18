@@ -42,9 +42,41 @@ impl Level {
     }
 }
 
+/// Keyboard navigation style across all TUI screens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Keymap {
+    /// Arrow keys, Home/End, Backspace and mouse; lowercase `k` quits running apps in uninstall.
+    #[default]
+    Standard,
+    /// Adds Vim navigation (`h`/`j`/`k`/`l`/`g`/`G`); `Shift+K` quits running apps in uninstall.
+    Vim,
+}
+
+impl Keymap {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Vim => "vim",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" | "default" | "arrows" => Some(Self::Standard),
+            "vim" | "vi" => Some(Self::Vim),
+            _ => None,
+        }
+    }
+
+    pub fn is_vim(self) -> bool {
+        matches!(self, Self::Vim)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub level: Level,
+    pub keymap: Keymap,
     pub idle_days: u64,
     pub keep_builds_days: u64,
     pub set_aside_days: u64,
@@ -59,6 +91,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             level: Level::Plain,
+            keymap: Keymap::Standard,
             idle_days: 7,
             keep_builds_days: 7,
             set_aside_days: 3,
@@ -119,6 +152,11 @@ pub fn parse(text: &str) -> Config {
             "level" => {
                 if let Some(level) = Level::parse(val) {
                     cfg.level = level;
+                }
+            }
+            "keymap" => {
+                if let Some(keymap) = Keymap::parse(val) {
+                    cfg.keymap = keymap;
                 }
             }
             "idle_days" => {
@@ -184,6 +222,8 @@ pub fn render(cfg: &Config) -> String {
          # Change values here, with `pureko config <key> <value>`, or press `:` in pureko.\n\n\
          # Explanation style: \"plain\" (default), \"technical\", or \"full\"\n\
          level = \"{}\"\n\n\
+         # Keyboard style: \"standard\" (default: arrows & mouse, `k` quits apps) or \"vim\" (adds h/j/k/l/g/G)\n\
+         keymap = \"{}\"\n\n\
          # Days without activity before a project's build files count as idle\n\
          idle_days = {}\n\n\
          # Days to keep unused build files when trimming an active Rust target/\n\
@@ -201,6 +241,7 @@ pub fn render(cfg: &Config) -> String {
          # Check GitHub Releases at most once per 24h when opening the interactive TUI\n\
          check_updates = {}\n",
         cfg.level.as_str(),
+        cfg.keymap.as_str(),
         cfg.idle_days,
         cfg.keep_builds_days,
         cfg.set_aside_days,
@@ -237,6 +278,7 @@ pub fn save(home: &Path, cfg: &Config) -> Result<PathBuf> {
 pub fn get_key(cfg: &Config, key: &str) -> Result<String> {
     match key {
         "level" => Ok(cfg.level.as_str().to_string()),
+        "keymap" => Ok(cfg.keymap.as_str().to_string()),
         "idle_days" => Ok(cfg.idle_days.to_string()),
         "keep_builds_days" => Ok(cfg.keep_builds_days.to_string()),
         "set_aside_days" => Ok(cfg.set_aside_days.to_string()),
@@ -247,7 +289,7 @@ pub fn get_key(cfg: &Config, key: &str) -> Result<String> {
         "check_updates" => Ok(cfg.check_updates.to_string()),
         _ => {
             bail!(
-                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent, check_updates)"
+                "unknown config key `{key}` (keys: level, keymap, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent, check_updates)"
             )
         }
     }
@@ -258,6 +300,9 @@ pub fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
     match key {
         "level" => {
             cfg.level = Level::parse(value).with_context(|| format!("invalid level `{value}` (use: plain, technical, full)"))?;
+        }
+        "keymap" => {
+            cfg.keymap = Keymap::parse(value).with_context(|| format!("invalid keymap `{value}` (use: standard, vim)"))?;
         }
         "idle_days" => {
             let days: u64 = value.trim().parse().with_context(|| format!("invalid idle_days `{value}` (expected 1-3650)"))?;
@@ -295,7 +340,7 @@ pub fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         }
         _ => {
             bail!(
-                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent, check_updates)"
+                "unknown config key `{key}` (keys: level, keymap, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent, check_updates)"
             )
         }
     }
@@ -310,10 +355,11 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
             let file = path(home);
             if as_json {
                 println!(
-                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"keep_builds_days\":{},\"set_aside_days\":{},\"low_disk_gb\":{},\"monitor_interval_mins\":{},\"monitor\":{},\"agent\":{},\"check_updates\":{}}}",
+                    "{{\"path\":{},\"exists\":{},\"level\":{},\"keymap\":{},\"idle_days\":{},\"keep_builds_days\":{},\"set_aside_days\":{},\"low_disk_gb\":{},\"monitor_interval_mins\":{},\"monitor\":{},\"agent\":{},\"check_updates\":{}}}",
                     json::string(&file.display().to_string()),
                     file.is_file(),
                     json::string(cfg.level.as_str()),
+                    json::string(cfg.keymap.as_str()),
                     cfg.idle_days,
                     cfg.keep_builds_days,
                     cfg.set_aside_days,
@@ -326,6 +372,7 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
             } else {
                 println!("Config: {}{}", tilde(&file, home), if file.is_file() { "" } else { " (defaults, not saved yet)" });
                 println!("  level                 = {}", cfg.level.as_str());
+                println!("  keymap                = {}", cfg.keymap.as_str());
                 println!("  idle_days             = {}", cfg.idle_days);
                 println!("  keep_builds_days      = {}", cfg.keep_builds_days);
                 println!("  set_aside_days        = {}", cfg.set_aside_days);
@@ -410,6 +457,7 @@ mod tests {
         let input = r#"
 # user settings
 level = "technical" # inline comment
+keymap = "vim"
 idle_days = 14
 set_aside_days = 5
 monitor = true
@@ -421,6 +469,7 @@ future_key = "ignored"
             cfg,
             Config {
                 level: Level::Technical,
+                keymap: Keymap::Vim,
                 idle_days: 14,
                 keep_builds_days: 7,
                 set_aside_days: 5,
@@ -442,6 +491,9 @@ future_key = "ignored"
         let mut c = Config::default();
         assert!(set_key(&mut c, "level", "full").is_ok());
         assert_eq!(c.level, Level::Full);
+        assert!(set_key(&mut c, "keymap", "vim").is_ok());
+        assert_eq!(c.keymap, Keymap::Vim);
+        assert!(set_key(&mut c, "keymap", "emacs").is_err());
         assert!(set_key(&mut c, "level", "bogus").is_err());
         assert!(set_key(&mut c, "set_aside_days", "0").is_err());
         assert!(set_key(&mut c, "set_aside_days", "31").is_err());
@@ -456,6 +508,7 @@ future_key = "ignored"
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         let cfg = Config {
             level: Level::Full,
+            keymap: Keymap::Vim,
             idle_days: 10,
             keep_builds_days: 14,
             set_aside_days: 2,

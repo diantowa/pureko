@@ -2,9 +2,12 @@
 //! the end choose whether it goes to the Trash (Recycle Bin) or is deleted for good. pureko doesn't decide
 //! what is junk here: it warns when a pick looks risky and the guard refuses what the system needs.
 
+use crate::config::Config;
 use crate::guard::Guard;
 use crate::model::{Action, Category, Item, human, tilde};
+use crate::palette::{Outcome as PaletteOutcome, Palette, run_update_pause};
 use crate::platform::{self, Zone};
+use crate::setup;
 use crate::size::disk_usage;
 use crate::ui::{Exit, Fate, MouseGuard, TICK, draw_fate, fate_key, header, plural, spinner, table_row_at};
 use anyhow::Result;
@@ -70,6 +73,7 @@ struct Screen<'a> {
     reviewing: bool,
     /// `q` with marks pressed once: the next `q` leaves.
     leaving: bool,
+    palette: Option<Palette>,
     flash: Option<(String, bool)>,
     tick: usize,
     free: Option<u64>,
@@ -195,23 +199,25 @@ impl Screen<'_> {
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
-            MouseEventKind::ScrollUp if !self.reviewing => {
+            MouseEventKind::ScrollUp if !self.reviewing && self.palette.is_none() => {
                 self.moved = true;
                 self.cursor = self.cursor.saturating_sub(1);
             }
-            MouseEventKind::ScrollDown if !self.reviewing => {
+            MouseEventKind::ScrollDown if !self.reviewing && self.palette.is_none() => {
                 self.moved = true;
                 let last = self.entries.len().saturating_sub(1);
                 self.cursor = (self.cursor + 1).min(last);
             }
             MouseEventKind::Down(MouseButton::Right) => {
-                if self.reviewing {
+                if self.palette.is_some() {
+                    self.palette = None;
+                } else if self.reviewing {
                     self.reviewing = false;
                 } else if self.cwd != self.root {
                     self.up();
                 }
             }
-            MouseEventKind::Down(MouseButton::Left) if !self.reviewing => {
+            MouseEventKind::Down(MouseButton::Left) if !self.reviewing && self.palette.is_none() => {
                 let Some(idx) = table_row_at(self.table_area, self.table_state.offset(), 1, self.entries.len(), mouse.column, mouse.row)
                 else {
                     return;
@@ -238,8 +244,16 @@ impl Screen<'_> {
     }
 }
 
+enum DiyOut {
+    Done(Fate),
+    Back,
+    Quit,
+    RunSetup,
+    RunUpdate,
+}
+
 /// `start` is where browsing begins and the highest it goes.
-pub fn choose(start: &Path, home: &Path, guard: &Guard, free: Option<u64>, back: bool) -> Result<Exit<Vec<Item>>> {
+pub fn choose(start: &Path, home: &Path, guard: &Guard, free: Option<u64>, back: bool, cfg: &mut Config) -> Result<Exit<Vec<Item>>> {
     let (tx, rx) = mpsc::channel();
     let mut s = Screen {
         root: start.to_path_buf(),
@@ -253,6 +267,7 @@ pub fn choose(start: &Path, home: &Path, guard: &Guard, free: Option<u64>, back:
         tx,
         reviewing: false,
         leaving: false,
+        palette: None,
         flash: None,
         tick: 0,
         free,
@@ -263,15 +278,26 @@ pub fn choose(start: &Path, home: &Path, guard: &Guard, free: Option<u64>, back:
         table_area: Rect::default(),
     };
     s.open(start.to_path_buf(), None);
-    let mut terminal = ratatui::init();
-    let mouse = MouseGuard::enable();
-    let result = event_loop(&mut terminal, &mut s, &rx);
-    drop(mouse);
-    ratatui::restore();
-    let fate = match result? {
-        Exit::Done(fate) => fate,
-        Exit::Back => return Ok(Exit::Back),
-        Exit::Quit => return Ok(Exit::Quit),
+    let fate = loop {
+        let mut terminal = ratatui::init();
+        let mouse = MouseGuard::enable();
+        let result = event_loop(&mut terminal, &mut s, &rx, cfg);
+        drop(mouse);
+        ratatui::restore();
+        match result? {
+            DiyOut::Done(fate) => break fate,
+            DiyOut::Back => return Ok(Exit::Back),
+            DiyOut::Quit => return Ok(Exit::Quit),
+            DiyOut::RunSetup => {
+                let _ = setup::run(home, true);
+                *cfg = crate::config::load(home);
+                s.flash = Some(("setup updated".to_string(), false));
+            }
+            DiyOut::RunUpdate => {
+                run_update_pause(home);
+                s.flash = Some(("returned from update".to_string(), false));
+            }
+        }
     };
     let action = match fate {
         Fate::Trash => Action::Trash,
@@ -290,12 +316,12 @@ pub fn choose(start: &Path, home: &Path, guard: &Guard, free: Option<u64>, back:
     Ok(Exit::Done(items))
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<(PathBuf, u64)>) -> Result<Exit<Fate>> {
+fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<(PathBuf, u64)>, cfg: &mut Config) -> Result<DiyOut> {
     loop {
         while let Ok((path, bytes)) = rx.try_recv() {
             s.sized(path, bytes);
         }
-        terminal.draw(|f| draw(f, s))?;
+        terminal.draw(|f| draw(f, s, cfg))?;
         let wait = if s.sizing.is_empty() { Duration::from_secs(3600) } else { TICK };
         if !event::poll(wait)? {
             s.tick = s.tick.wrapping_add(1);
@@ -309,12 +335,39 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<
             }
             _ => continue,
         };
+        if let Some(p) = &mut s.palette {
+            match p.handle(key.code, key.modifiers, &s.home, cfg) {
+                PaletteOutcome::Stay => {}
+                PaletteOutcome::Close(msg) => {
+                    s.palette = None;
+                    s.flash = msg.map(|m| (m, false));
+                }
+                PaletteOutcome::Rescan(msg) => {
+                    s.palette = None;
+                    s.sizes.clear();
+                    s.sizing.clear();
+                    let dir = s.cwd.clone();
+                    s.open(dir, None);
+                    s.free = platform::free_space(&s.home);
+                    s.flash = msg.map(|m| (m, false));
+                }
+                PaletteOutcome::RunSetup => {
+                    s.palette = None;
+                    return Ok(DiyOut::RunSetup);
+                }
+                PaletteOutcome::RunUpdate => {
+                    s.palette = None;
+                    return Ok(DiyOut::RunUpdate);
+                }
+            }
+            continue;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            return Ok(Exit::Quit);
+            return Ok(DiyOut::Quit);
         }
         if s.reviewing {
             match fate_key(key.code) {
-                Some(Some(fate)) => return Ok(Exit::Done(fate)),
+                Some(Some(fate)) => return Ok(DiyOut::Done(fate)),
                 Some(None) => s.reviewing = false,
                 None => {}
             }
@@ -323,20 +376,28 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<
         let leaving = std::mem::take(&mut s.leaving);
         s.flash = None;
         let last = s.entries.len().saturating_sub(1);
-        s.moved |=
-            matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j' | 'g' | 'G' | ' ') | KeyCode::Home | KeyCode::End);
+        let vim = cfg.keymap.is_vim();
+        s.moved |= matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Char(' ') | KeyCode::Home | KeyCode::End)
+            || (vim && matches!(key.code, KeyCode::Char('k' | 'j' | 'g' | 'G')));
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc if s.marks.is_empty() || leaving => return Ok(Exit::Back),
+            KeyCode::Char('q') | KeyCode::Esc if s.marks.is_empty() || leaving => return Ok(DiyOut::Back),
             KeyCode::Char('q') | KeyCode::Esc => {
                 s.leaving = true;
                 s.flash = Some(("press q again to leave; your marks are dropped, nothing deleted".to_string(), true));
             }
-            KeyCode::Up | KeyCode::Char('k') => s.cursor = s.cursor.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => s.cursor = (s.cursor + 1).min(last),
-            KeyCode::Home | KeyCode::Char('g') => s.cursor = 0,
-            KeyCode::End | KeyCode::Char('G') => s.cursor = last,
-            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => s.enter(),
-            KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => s.up(),
+            KeyCode::Char(':') => s.palette = Some(Palette::new()),
+            KeyCode::Up => s.cursor = s.cursor.saturating_sub(1),
+            KeyCode::Char('k') if vim => s.cursor = s.cursor.saturating_sub(1),
+            KeyCode::Down => s.cursor = (s.cursor + 1).min(last),
+            KeyCode::Char('j') if vim => s.cursor = (s.cursor + 1).min(last),
+            KeyCode::Home => s.cursor = 0,
+            KeyCode::Char('g') if vim => s.cursor = 0,
+            KeyCode::End => s.cursor = last,
+            KeyCode::Char('G') if vim => s.cursor = last,
+            KeyCode::Right | KeyCode::Enter => s.enter(),
+            KeyCode::Char('l') if vim => s.enter(),
+            KeyCode::Left | KeyCode::Backspace => s.up(),
+            KeyCode::Char('h') if vim => s.up(),
             KeyCode::Char(' ') => s.toggle(true),
             KeyCode::Char('o') => {
                 if let Some(e) = s.entries.get(s.cursor) {
@@ -352,7 +413,7 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<
     }
 }
 
-fn draw(f: &mut Frame, s: &mut Screen<'_>) {
+fn draw(f: &mut Frame, s: &mut Screen<'_>, cfg: &Config) {
     let [head, path, body, info, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Length(2), Constraint::Fill(1), Constraint::Length(5), Constraint::Length(3)])
             .areas(f.area());
@@ -432,6 +493,8 @@ fn draw(f: &mut Frame, s: &mut Screen<'_>) {
         " done · ".dark_gray(),
         "o".bold(),
         format!(" {} · ", crate::platform::TEXT.files).dark_gray(),
+        ":".bold(),
+        " settings · ".dark_gray(),
         "q".bold(),
         if s.back { " back".dark_gray() } else { " quit".dark_gray() },
     ]);
@@ -457,6 +520,9 @@ fn draw(f: &mut Frame, s: &mut Screen<'_>) {
         }
         let total = format!("{}{} in {n} {}", human(bytes), if unknown { "+" } else { "" }, plural(n, "item"));
         draw_fate(f, "Your picks", list, &total, risky);
+    }
+    if let Some(p) = &s.palette {
+        p.draw(f, cfg);
     }
 }
 

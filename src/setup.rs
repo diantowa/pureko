@@ -3,7 +3,7 @@
 //! Runs automatically once when `pureko` starts in an interactive terminal without a saved
 //! `config.toml`. Never runs in non-interactive mode (agents, scripts, pipes, `--yes`, `--json`).
 
-use crate::config::{self, Config, Level};
+use crate::config::{self, Config, Keymap, Level};
 use crate::model::tilde;
 use crate::skill;
 use anyhow::Result;
@@ -51,10 +51,26 @@ fn ask_all(home: &Path, current: &Config) -> Result<Config> {
         };
     }
 
-    // 2. Connect AI agents (only ask if any agent folder exists).
+    // 2. Keyboard style.
+    println!("\n2. Keyboard style?");
+    println!("   [1] standard   arrows & mouse; `k` quits running apps{}", mark(cfg.keymap == Keymap::Standard));
+    println!("   [2] vim        adds h/j/k/l/g/G navigation (`Shift+K` quits apps){}", mark(cfg.keymap == Keymap::Vim));
+    let key_choice = prompt(&format!("   Choice [{}]: ", cfg.keymap.as_str()))?;
+    if !key_choice.is_empty() {
+        cfg.keymap = match key_choice.to_ascii_lowercase().as_str() {
+            "1" | "standard" | "default" | "arrows" => Keymap::Standard,
+            "2" | "vim" | "vi" => Keymap::Vim,
+            _ => {
+                println!("   Keeping {}.", cfg.keymap.as_str());
+                cfg.keymap
+            }
+        };
+    }
+
+    // 3. Connect AI agents (only ask if any agent folder exists).
     let agents = skill::detected_agents(home);
     if !agents.is_empty() {
-        println!("\n2. Detected AI agents: {}", agents.join(", "));
+        println!("\n3. Detected AI agents: {}", agents.join(", "));
         let ans = prompt("   Install/update the pureko safety skill for them? [Y/n]: ")?;
         let yes = ans.is_empty() || matches!(ans.to_ascii_lowercase().as_str(), "y" | "yes");
         if yes {
@@ -68,10 +84,10 @@ fn ask_all(home: &Path, current: &Config) -> Result<Config> {
         }
     }
 
-    // 3. Set-aside safety window & optional OS-scheduled monitor (macOS & Linux).
+    // 4. Set-aside safety window & optional OS-scheduled monitor (macOS & Linux).
     #[cfg(unix)]
     {
-        let mut n = if agents.is_empty() { 2 } else { 3 };
+        let mut n = if agents.is_empty() { 3 } else { 4 };
         println!("\n{n}. When you remove an installed app's sign-in data, pureko sets it aside first.");
         let ans = prompt(&format!("   Days to keep before auto-removing (1-30) [{}]: ", cfg.set_aside_days))?;
         if !ans.is_empty() {

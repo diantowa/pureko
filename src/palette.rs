@@ -3,7 +3,7 @@
 //! Typing filters the list; you can pick an entry with ↑/↓ + Enter or type any `<key> <value>`
 //! directly (for example `:idle_days 21`).
 
-use crate::config::{self, Config, Level};
+use crate::config::{self, Config, Keymap, Level};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Flex, Layout};
@@ -47,6 +47,8 @@ const ENTRIES: &[Entry] = &[
     Entry { cmd: "level plain", desc: "everyday words, consequence first", action: Action::Set("level", "plain") },
     Entry { cmd: "level technical", desc: "paths, sizes and mechanics", action: Action::Set("level", "technical") },
     Entry { cmd: "level full", desc: "plain consequences plus paths and why", action: Action::Set("level", "full") },
+    Entry { cmd: "keymap standard", desc: "arrows & mouse; `k` quits running apps", action: Action::Set("keymap", "standard") },
+    Entry { cmd: "keymap vim", desc: "adds h/j/k/l/g/G (Shift+K quits apps)", action: Action::Set("keymap", "vim") },
     Entry { cmd: "idle_days 7", desc: "projects idle 7+ days count as old", action: Action::Set("idle_days", "7") },
     Entry { cmd: "idle_days 14", desc: "projects idle 14+ days count as old", action: Action::Set("idle_days", "14") },
     Entry { cmd: "idle_days 30", desc: "projects idle 30+ days count as old", action: Action::Set("idle_days", "30") },
@@ -144,7 +146,9 @@ impl Palette {
         if matches.is_empty() {
             lines.push(Line::from("  No preset matches — press Enter to run as `<key> <value>`.").dark_gray());
         } else {
-            for (i, entry) in matches.iter().enumerate() {
+            let max_rows = usize::from(f.area().height.saturating_sub(7)).max(4);
+            let start = self.cursor.saturating_add(1).saturating_sub(max_rows);
+            for (i, entry) in matches.iter().enumerate().skip(start).take(max_rows) {
                 let active = is_active(entry.action, cfg);
                 let marker = if active { " ✓" } else { "" };
                 let text = format!("  {:<18} {}{marker}", entry.cmd, entry.desc);
@@ -201,6 +205,8 @@ fn is_active(action: Action, cfg: &Config) -> bool {
         Action::Set("level", "plain") => cfg.level == Level::Plain,
         Action::Set("level", "technical") => cfg.level == Level::Technical,
         Action::Set("level", "full") => cfg.level == Level::Full,
+        Action::Set("keymap", "standard") => cfg.keymap == Keymap::Standard,
+        Action::Set("keymap", "vim") => cfg.keymap == Keymap::Vim,
         Action::Set("idle_days", v) => v.parse::<u64>().ok() == Some(cfg.idle_days),
         Action::Set("set_aside_days", v) => v.parse::<u64>().ok() == Some(cfg.set_aside_days),
         Action::Monitor(on) => cfg.monitor == on,
