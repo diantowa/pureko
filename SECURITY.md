@@ -36,5 +36,7 @@ Supported: the latest release only.
 
 `pureko skill` writes one file, `SKILL.md`, in the skill folders of agents you have, never through a link, and `--remove` takes away only a SKILL.md that is pureko's.
 
-pureko never opens a network connection, sends no telemetry, runs no background process and
-never updates itself.
+pureko sends no telemetry, runs no background process and never updates itself on its own. It
+never opens a network connection unless you explicitly run `pureko update`, which checks GitHub
+Releases over HTTPS (TLS 1.2+), verifies the sha256 checksum (and signed build provenance when `gh`
+is signed in) and only replaces a binary inside your home folder.

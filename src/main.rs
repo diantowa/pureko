@@ -18,6 +18,7 @@ mod testing;
 mod trace;
 mod ui;
 mod uninstall;
+mod update;
 mod watch;
 
 use anyhow::{Context, Result};
@@ -124,6 +125,15 @@ enum Cmd {
         #[arg(long)]
         remove: bool,
     },
+    /// Check for a newer release, or download and install it (macOS and Linux).
+    Update {
+        /// Only check whether a newer version is out; download nothing.
+        #[arg(long)]
+        check: bool,
+        /// Install a specific release (for example v0.4.0) instead of the latest.
+        #[arg(long, value_name = "VERSION")]
+        version: Option<String>,
+    },
 }
 
 const DEV: [Category; 1] = [Category::Dev];
@@ -171,12 +181,15 @@ struct Env {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    if cli.json && !matches!(cli.cmd, None | Some(Cmd::Dev | Cmd::Junk | Cmd::Trace { .. })) {
-        anyhow::bail!("--json is only for previews (pureko, dev, junk) and trace");
+    if cli.json && !matches!(cli.cmd, None | Some(Cmd::Dev | Cmd::Junk | Cmd::Trace { .. } | Cmd::Update { check: true, .. })) {
+        anyhow::bail!("--json is only for previews (pureko, dev, junk), trace, and `update --check`");
     }
     let home = platform::home()?;
     if let Some(Cmd::Skill { remove }) = &cli.cmd {
         return skill::run(&home, *remove);
+    }
+    if let Some(Cmd::Update { check, version }) = &cli.cmd {
+        return update::run(&home, *check, version.as_deref(), cli.json);
     }
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
     let user_dir = platform::user_dir();
@@ -222,7 +235,7 @@ fn run() -> Result<()> {
             };
             return watch::run(&env.home, &env.guard(), &opts);
         }
-        Some(Cmd::Skill { .. }) => return Ok(()),
+        Some(Cmd::Skill { .. } | Cmd::Update { .. }) => return Ok(()),
         None if screens && env.cli.only.is_empty() => return env.menu(),
         None => env.clean(&env.categories(&Category::ALL), None, false)?,
     };

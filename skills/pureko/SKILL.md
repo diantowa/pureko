@@ -17,6 +17,7 @@ what would go in plain language grouped by risk tier, and remove only what the u
 | Free space: junk pureko recognises by itself | `pureko dev -n --json` · `pureko junk -n --json` (or `pureko -n --json --only …`) |
 | Remove something specific: an app, an app's leftovers, a file | `pureko trace <app> --json` → `pureko trash <target>...` / `pureko delete <target>...` |
 | The disk keeps filling by itself: find what writes | `pureko watch --for 60` |
+| Check for or install a newer pureko release | `pureko update --check --json` → `pureko update` (after user agrees) |
 
 `pureko uninstall` and `pureko diy` are screens for the user's own terminal. Don't run them; when the
 user wants to browse and pick, tell them to type `! pureko`.

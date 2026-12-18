@@ -135,8 +135,17 @@ gh attestation verify pureko-v0.3.0-windows-x64.zip --repo diantowa/pureko
 
 ### Update
 
-Run the install command again, or `scoop update pureko`, or `cargo install pureko` again.
-pureko never updates itself.
+On macOS and Linux (installer builds):
+
+```sh
+pureko update --check    # see whether a newer release is out; downloads nothing
+pureko update            # download, verify sha256 (+ provenance with gh), replace binary & refresh skill
+```
+
+If pureko was installed through a package manager, `pureko update` tells you its command instead
+(`cargo install pureko --locked`, `brew upgrade pureko`, `scoop update pureko`). On Windows, run
+`scoop update pureko` or the PowerShell install script again. pureko never checks for updates in
+the background.
 
 ### Remove
 
@@ -296,6 +305,7 @@ Not cleaned on purpose:
 | `pureko trash <target>... [--yes]` | move to the Trash or Recycle Bin, undoable |
 | `pureko delete <target>... [--yes] [--risky]` | delete for good |
 | `pureko skill [--remove]` | set up, or take away, the skill for your AI agents |
+| `pureko update [--check] [--version vX.Y.Z]` | check for or install a newer release (macOS and Linux) |
 
 | Option | Does |
 |---|---|
@@ -404,7 +414,8 @@ script, or by an agent that read the wrong web page. So:
   [Files pureko keeps](#files-pureko-keeps)). pureko refuses to delete it.
 - **File names can't fake the output.** Control characters in names are shown as `?`, so a crafted
   name can't recolour the screen or forge a line, and targets containing them are refused.
-- **No network, no telemetry, no daemon, no self-update.** It runs when you run it, and only then.
+- **No telemetry, no daemon, no background network.** pureko never opens a network connection unless
+  you explicitly run `pureko update`. It runs when you run it, and only then.
 
 Found a way around any of this? See [SECURITY.md](SECURITY.md).
 

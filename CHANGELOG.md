@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `pureko update` (macOS and Linux): checks GitHub Releases (`--check`, `--check --json`),
+  downloads the release archive over HTTPS, verifies its sha256 checksum (plus signed build
+  provenance via `gh attestation verify` when signed in), atomically replaces the installed binary
+  inside your home folder and refreshes any installed agent skill. Refuses to overwrite binaries
+  managed by Cargo, Homebrew, Nix, Scoop or a local `target/` build, and never checks the network
+  in the background.
 - `--json` on scan previews (`pureko -n --json`, `pureko dev -n --json`, `pureko junk -n --json`):
   outputs one JSON object with totals, fast-growth anomalies (`grown`), and per-item explanations
   (`what`, `why`, `comes_back`, `tier`, `risk`, `loses`, `blocked`, `preselected`) so scripts and
