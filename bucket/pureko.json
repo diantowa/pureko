@@ -1,16 +1,16 @@
 {
-    "version": "0.0.0",
+    "version": "0.3.0",
     "description": "Frees disk space: build output, caches, temp files and old installers, with a guard that keeps your data safe.",
     "homepage": "https://pureko.diantowa.com",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/diantowa/pureko/releases/download/v0.0.0/pureko-v0.0.0-windows-x64.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "url": "https://github.com/diantowa/pureko/releases/download/v0.3.0/pureko-v0.3.0-windows-x64.zip",
+            "hash": "d16909e45a27e73f1fbaf164d58ac4935a7d89059694f0bca2e964ae994aa9f3"
         },
         "arm64": {
-            "url": "https://github.com/diantowa/pureko/releases/download/v0.0.0/pureko-v0.0.0-windows-arm64.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "url": "https://github.com/diantowa/pureko/releases/download/v0.3.0/pureko-v0.3.0-windows-arm64.zip",
+            "hash": "98a4067fa615084e5c0fffaa3af49cbfd17c0a5f1a0a6a49837d060a4b25e4c8"
         }
     },
     "bin": "pureko.exe",
@@ -21,11 +21,15 @@
         "architecture": {
             "64bit": {
                 "url": "https://github.com/diantowa/pureko/releases/download/v$version/pureko-v$version-windows-x64.zip",
-                "hash": { "url": "$url.sha256" }
+                "hash": {
+                    "url": "$url.sha256"
+                }
             },
             "arm64": {
                 "url": "https://github.com/diantowa/pureko/releases/download/v$version/pureko-v$version-windows-arm64.zip",
-                "hash": { "url": "$url.sha256" }
+                "hash": {
+                    "url": "$url.sha256"
+                }
             }
         }
     }
