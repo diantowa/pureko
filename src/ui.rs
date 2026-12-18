@@ -4,9 +4,10 @@
 
 use crate::config::{Config, Level};
 use crate::model::{Category, Item, human, tilde};
-use crate::palette::{Outcome as PaletteOutcome, Palette};
+use crate::palette::{Outcome as PaletteOutcome, Palette, run_update_pause};
 use crate::scan::{Found, Stream};
 use crate::setup;
+use crate::update::UpdateHint;
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
@@ -176,9 +177,11 @@ struct App {
 /// What a key did on the clean screen.
 enum Out {
     Clean,
+    Refresh,
     Back,
     Quit,
     RunSetup,
+    RunUpdate,
 }
 
 impl App {
@@ -289,9 +292,17 @@ impl App {
                     self.palette = None;
                     self.flash = msg;
                 }
+                PaletteOutcome::Rescan(_) => {
+                    self.palette = None;
+                    return Some(Out::Refresh);
+                }
                 PaletteOutcome::RunSetup => {
                     self.palette = None;
                     return Some(Out::RunSetup);
+                }
+                PaletteOutcome::RunUpdate => {
+                    self.palette = None;
+                    return Some(Out::RunUpdate);
                 }
             }
             return None;
@@ -312,6 +323,7 @@ impl App {
         match code {
             KeyCode::Char('q') | KeyCode::Esc => return Some(Out::Back),
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('r') => return Some(Out::Refresh),
             KeyCode::Char(':') => self.palette = Some(Palette::new()),
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
@@ -341,6 +353,11 @@ pub struct Choice {
     pub waiting: Vec<Item>,
 }
 
+pub enum Pick {
+    Clean(Choice),
+    Refresh,
+}
+
 /// Shows the scan as it streams in. `back`: opened from the menu, so `q` returns there and
 /// whatever was found is handed back to `stream` for next time.
 pub fn choose(
@@ -350,7 +367,8 @@ pub fn choose(
     home: PathBuf,
     back: bool,
     cfg: &mut Config,
-) -> Result<Exit<Choice>> {
+    update_hint: &UpdateHint,
+) -> Result<Exit<Pick>> {
     let mut order = categories.to_vec();
     order.sort();
     order.dedup();
@@ -375,13 +393,17 @@ pub fn choose(
 
     let outcome = loop {
         let mut terminal = ratatui::init();
-        let result = event_loop(&mut terminal, &mut app, stream, cfg);
+        let result = event_loop(&mut terminal, &mut app, stream, cfg, update_hint);
         ratatui::restore();
         match result? {
             Out::RunSetup => {
                 let _ = setup::run(&app.home, true);
                 *cfg = crate::config::load(&app.home);
-                app.flash = Some("setup updated".to_string());
+                break Out::Refresh;
+            }
+            Out::RunUpdate => {
+                run_update_pause(&app.home);
+                app.flash = Some("returned from update".to_string());
             }
             other => break other,
         }
@@ -389,6 +411,7 @@ pub fn choose(
 
     match outcome {
         Out::Clean => {}
+        Out::Refresh => return Ok(Exit::Done(Pick::Refresh)),
         out => {
             let mut found = Vec::new();
             for g in app.groups {
@@ -411,15 +434,22 @@ pub fn choose(
             }
         }
     }
-    Ok(Exit::Done(choice))
+    Ok(Exit::Done(Pick::Clean(choice)))
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, stream: &mut Stream, cfg: &mut Config) -> Result<Out> {
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    stream: &mut Stream,
+    cfg: &mut Config,
+    update_hint: &UpdateHint,
+) -> Result<Out> {
     loop {
         while let Some(found) = stream.next() {
             app.receive(found, stream.took);
         }
-        terminal.draw(|f| draw(f, app, cfg))?;
+        let newer = update_hint.available();
+        terminal.draw(|f| draw(f, app, cfg, newer.as_deref()))?;
         // Wake up for keys, and every tick while the spinner turns.
         let wait = if app.scanning() { TICK } else { Duration::from_secs(3600) };
         if !event::poll(wait)? {
@@ -435,15 +465,17 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, stream: &mut Stream
     }
 }
 
-fn draw(f: &mut Frame, app: &App, cfg: &Config) {
+fn draw(f: &mut Frame, app: &App, cfg: &Config, newer: Option<&str>) {
     let [head, body, info, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(6), Constraint::Length(3)]).areas(f.area());
 
     let spin = spinner(app.tick);
-    let progress = match (app.took, app.scanning()) {
-        (_, true) => format!("  ·  {spin} scanning").cyan(),
-        (Some(t), false) => format!("  ·  scanned in {:.1}s", t.as_secs_f64()).dark_gray(),
-        (None, false) => "".into(),
+    let progress = match (app.took, app.scanning(), newer) {
+        (_, true, _) => format!("  ·  {spin} scanning").cyan(),
+        (Some(t), false, Some(tag)) => format!("  ·  scanned in {:.1}s  ·  {tag} available (:update)", t.as_secs_f64()).yellow(),
+        (Some(t), false, None) => format!("  ·  scanned in {:.1}s", t.as_secs_f64()).dark_gray(),
+        (None, false, Some(tag)) => format!("  ·  {tag} available (:update)").yellow(),
+        (None, false, None) => "".into(),
     };
     f.render_widget(header(app.free, progress), head);
 
@@ -499,7 +531,9 @@ fn draw(f: &mut Frame, app: &App, cfg: &Config) {
         "space".bold(),
         " select · ".dark_gray(),
         "→".bold(),
-        " show items · ".dark_gray(),
+        " show · ".dark_gray(),
+        "r".bold(),
+        " refresh · ".dark_gray(),
         ":".bold(),
         " settings · ".dark_gray(),
         "?".bold(),
@@ -604,6 +638,7 @@ fn draw_help(f: &mut Frame, back: bool) {
         Line::from("  → / ←      show or hide the items of a group"),
         Line::from("  ↑ / ↓      move (or j / k)"),
         Line::from("  a          select everything / nothing"),
+        Line::from("  r          refresh scan (re-check running apps & disk)"),
         Line::from("  :          settings & commands palette"),
         Line::from(if back { "  q / esc    back to the menu, nothing deleted" } else { "  q / esc    quit without deleting anything" }),
         Line::default(),
@@ -615,7 +650,7 @@ fn draw_help(f: &mut Frame, back: bool) {
         Line::default(),
         Line::from("press any key".dark_gray()),
     ];
-    let [area] = Layout::vertical([Constraint::Length(22)]).flex(Flex::Center).areas(f.area());
+    let [area] = Layout::vertical([Constraint::Length(23)]).flex(Flex::Center).areas(f.area());
     let [area] = Layout::horizontal([Constraint::Length(84)]).flex(Flex::Center).areas(area);
     f.render_widget(Clear, area);
     let block = Block::bordered().title(" pureko help ".bold()).border_style(Style::new().cyan());

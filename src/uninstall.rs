@@ -2,6 +2,7 @@
 //! (`com.mitchellh.ghostty`), the name macOS files an app's data under.
 
 use crate::model::{Action, Category, Item, human, tilde};
+use crate::platform;
 use crate::size::disk_usage;
 use crate::ui::{Exit, Fate, TICK, draw_fate, fate_key, header, plural, spinner};
 use anyhow::Result;
@@ -15,8 +16,12 @@ use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 struct App {
     name: String,
@@ -151,7 +156,9 @@ struct Screen {
     /// Moved by hand: from then on the cursor follows its app as bigger ones arrive above it.
     moved: bool,
     reviewing: bool,
-    flash: Option<&'static str>,
+    /// App index awaiting explicit confirmation before quitting/killing its running process.
+    quitting: Option<usize>,
+    flash: Option<String>,
     tick: usize,
     free: Option<u64>,
     home: PathBuf,
@@ -175,11 +182,23 @@ impl Screen {
     fn toggle(&mut self) {
         let Some(app) = self.apps.get(self.cursor) else { return };
         if app.running {
-            self.flash = Some("it is open right now: quit it first, then come back");
+            self.flash = Some(format!("{} is open: press K to quit it (asks first), or quit it and press r", app.name));
         } else if let Some(p) = self.picked.get_mut(self.cursor) {
             *p = !*p;
             self.cursor = (self.cursor + 1).min(self.apps.len().saturating_sub(1));
         }
+    }
+
+    fn refresh_running(&mut self) {
+        let procs = platform::processes();
+        for (app, picked) in self.apps.iter_mut().zip(&mut self.picked) {
+            let inside = format!("{}/", app.path.display());
+            app.running = procs.as_ref().is_some_and(|p| p.iter().any(|c| c.starts_with(&inside)));
+            if app.running {
+                *picked = false;
+            }
+        }
+        self.free = platform::free_space(&self.home);
     }
 }
 
@@ -193,6 +212,7 @@ pub fn choose(home: &Path, procs: Option<Vec<String>>, free: Option<u64>, back: 
         scanning: true,
         moved: false,
         reviewing: false,
+        quitting: None,
         flash: None,
         tick: 0,
         free,
@@ -262,6 +282,25 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen, rx: &Receiver<Foun
             }
             continue;
         }
+        if let Some(idx) = s.quitting.take() {
+            let force = matches!(key.code, KeyCode::Char('F'));
+            let confirmed = force || matches!(key.code, KeyCode::Char('y' | 'Y'));
+            if confirmed && let Some(app) = s.apps.get(idx) {
+                let (name, path, id) = (app.name.clone(), app.path.clone(), app.bundle_id.clone());
+                let stopped = stop_app(&path, &id, force);
+                s.refresh_running();
+                let still_open = s.apps.get(idx).is_some_and(|a| a.running);
+                s.flash = Some(match (stopped, still_open, force) {
+                    (_, false, _) => format!("Stopped {name} — press space to select it."),
+                    (true, true, false) => format!("{name} is still running — press K then F to force kill."),
+                    (_, true, true) => format!("Couldn't stop {name} (may be a system/root helper; quit it manually)."),
+                    (false, true, false) => format!("Couldn't quit {name} — press K then F to force kill."),
+                });
+            } else {
+                s.flash = Some("Cancelled.".to_string());
+            }
+            continue;
+        }
         s.flash = None;
         let last = s.apps.len().saturating_sub(1);
         s.moved |=
@@ -273,7 +312,20 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen, rx: &Receiver<Foun
             KeyCode::Home | KeyCode::Char('g') => s.cursor = 0,
             KeyCode::End | KeyCode::Char('G') => s.cursor = last,
             KeyCode::Char(' ') => s.toggle(),
-            KeyCode::Enter if s.selection().0 == 0 => s.flash = Some("nothing selected: press space on an app first"),
+            KeyCode::Char('K') => {
+                if let Some(app) = s.apps.get(s.cursor) {
+                    if app.running {
+                        s.quitting = Some(s.cursor);
+                    } else {
+                        s.flash = Some(format!("{} is not running.", app.name));
+                    }
+                }
+            }
+            KeyCode::Char('r') => {
+                s.refresh_running();
+                s.flash = Some("Refreshed running apps.".to_string());
+            }
+            KeyCode::Enter if s.selection().0 == 0 => s.flash = Some("nothing selected: press space on an app first".to_string()),
             KeyCode::Enter => s.reviewing = true,
             _ => {}
         }
@@ -322,7 +374,7 @@ fn draw(f: &mut Frame, s: &Screen) {
         let mut lines =
             vec![Line::from(vec!["App:   ".dark_gray(), tilde(&app.path, &s.home).into(), format!("  {}", human(app.bytes)).dark_gray()])];
         if app.running {
-            lines.push(Line::from("It is open right now. Quit it, then come back to remove it.").yellow());
+            lines.push(Line::from("It is open right now. Press K to quit it (asks first), or quit it yourself and press r.").yellow());
         }
         if app.leftovers.is_empty() {
             lines.push(Line::from("Leaves nothing behind in your Library.").dark_gray());
@@ -340,14 +392,27 @@ fn draw(f: &mut Frame, s: &Screen) {
     }
 
     let (count, bytes) = s.selection();
-    let status = match (s.flash, count) {
-        (Some(msg), _) => Line::from(format!(" {msg}")).yellow(),
-        (None, 0) => Line::from(" Select apps with space, then press enter. Nothing goes before you choose how.").dark_gray(),
-        (None, _) => Line::from(vec![format!(" {count} {} selected", plural(count, "app")).bold(), format!(" · {}", human(bytes)).into()]),
+    let status = if let Some(idx) = s.quitting
+        && let Some(app) = s.apps.get(idx)
+    {
+        Line::from(vec![
+            format!(" Quit {}? Unsaved work may be lost. ", app.name).bold().white().on_red(),
+            "  y = quit · F = force kill · other = cancel".dark_gray(),
+        ])
+    } else if let Some(msg) = &s.flash {
+        Line::from(format!(" {msg}")).yellow()
+    } else if count == 0 {
+        Line::from(" Select apps with space, then press enter. Nothing goes before you choose how.").dark_gray()
+    } else {
+        Line::from(vec![format!(" {count} {} selected", plural(count, "app")).bold(), format!(" · {}", human(bytes)).into()])
     };
     let keys = Line::from(vec![
         " space".bold(),
         " select · ".dark_gray(),
+        "K".bold(),
+        " quit app · ".dark_gray(),
+        "r".bold(),
+        " refresh · ".dark_gray(),
         "enter".bold(),
         " remove · ".dark_gray(),
         "q".bold(),
@@ -379,9 +444,86 @@ fn leftover_note(app: &App) -> String {
     }
 }
 
+/// Quits (gracefully, or force-kills when `force` is true) ONLY processes running from inside
+/// `app_path` (macOS). Never signals pureko itself.
+fn stop_app(app_path: &Path, bundle_id: &str, force: bool) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app_path, bundle_id, force);
+        false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let inside = format!("{}/", app_path.display());
+        if !force {
+            // Ask macOS gracefully first via AppleScript (bundle_id passed as argv, never spliced).
+            let script = "on run argv\ntell application id (item 1 of argv) to quit\nend run";
+            let _ = Command::new("/usr/bin/osascript")
+                .args(["-e", script, "--", bundle_id])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if wait_until_stopped(&inside, Duration::from_millis(1200)) {
+                return true;
+            }
+        }
+        let pids = pids_inside(&inside);
+        if pids.is_empty() {
+            return true;
+        }
+        let signal = if force { "-KILL" } else { "-TERM" };
+        let mut cmd = Command::new("/bin/kill");
+        cmd.arg(signal);
+        for pid in &pids {
+            cmd.arg(pid.to_string());
+        }
+        let ok = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        let stopped = wait_until_stopped(&inside, Duration::from_millis(if force { 600 } else { 900 }));
+        ok || stopped
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn wait_until_stopped(inside: &str, max_wait: Duration) -> bool {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        if pids_inside(inside).is_empty() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// Returns PIDs whose executable path starts with `inside`, excluding pureko itself.
+#[cfg(target_os = "macos")]
+fn pids_inside(inside: &str) -> Vec<u32> {
+    let Ok(out) = Command::new("/bin/ps").args(["-axo", "pid=,comm="]).stdin(Stdio::null()).output() else {
+        return Vec::new();
+    };
+    parse_pids_inside(&String::from_utf8_lossy(&out.stdout), inside, std::process::id())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_pids_inside(ps_output: &str, inside: &str, my_pid: u32) -> Vec<u32> {
+    ps_output
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            let (pid_str, comm) = trimmed.split_once(char::is_whitespace)?;
+            let pid: u32 = pid_str.parse().ok()?;
+            let comm = comm.trim_start();
+            (pid != my_pid && comm.starts_with(inside)).then_some(pid)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::xml_bundle_id;
+    use super::{parse_pids_inside, xml_bundle_id};
 
     #[test]
     fn reads_a_bundle_id_from_xml() {
@@ -390,5 +532,14 @@ mod tests {
         assert_eq!(xml_bundle_id("<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>"), None);
         assert_eq!(xml_bundle_id("<key>CFBundleIdentifier</key><string>a&amp;b</string>"), None);
         assert_eq!(xml_bundle_id("bplist00"), None);
+    }
+
+    #[test]
+    fn matches_only_pids_inside_app_bundle_and_never_self() {
+        let ps = "  101 /Applications/Amphetamine.app/Contents/MacOS/Amphetamine\n\
+                  102 /Applications/Amphetamine.app/Contents/Library/LoginItems/Helper\n\
+                  103 /Applications/AmphetamineExtra.app/Contents/MacOS/AmphetamineExtra\n\
+                  999 /Applications/Amphetamine.app/Contents/MacOS/self\n";
+        assert_eq!(parse_pids_inside(ps, "/Applications/Amphetamine.app/", 999), vec![101, 102]);
     }
 }

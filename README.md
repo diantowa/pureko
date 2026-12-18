@@ -144,8 +144,9 @@ pureko update            # download, verify sha256 (+ provenance with gh), repla
 
 If pureko was installed through a package manager, `pureko update` tells you its command instead
 (`cargo install pureko --locked`, `brew upgrade pureko`, `scoop update pureko`). On Windows, run
-`scoop update pureko` or the PowerShell install script again. pureko never checks for updates in
-the background.
+`scoop update pureko` or the PowerShell install script again. Opening the interactive TUI also checks
+for a newer release tag at most once every 24 hours (cached locally; turn off with
+`pureko config check_updates false`, and never runs in CLI/script/`check`/`monitor` commands).
 
 ### Remove
 
@@ -426,9 +427,10 @@ script, or by an agent that read the wrong web page. So:
   [Files pureko keeps](#files-pureko-keeps)). pureko refuses to delete it.
 - **File names can't fake the output.** Control characters in names are shown as `?`, so a crafted
   name can't recolour the screen or forge a line, and targets containing them are refused.
-- **No telemetry, no daemon (unless you turn monitor on), no background network.** `pureko monitor on`
-  uses your OS scheduler (`launchd` / `systemd --user` timer) so 0 KB of RAM stays resident when
-  idle. pureko never opens a network connection unless you explicitly run `pureko update`.
+- **No telemetry, no daemon (unless you turn monitor on).** `pureko monitor on` uses your OS
+  scheduler (`launchd` / `systemd --user` timer) so 0 KB of RAM stays resident when idle. Non-TUI
+  commands (`--yes`, `--json`, `check`, `monitor`) make zero network calls; the interactive TUI
+  checks the latest release tag at most once per 24h (opt out with `check_updates = false`).
 
 Found a way around any of this? See [SECURITY.md](SECURITY.md).
 

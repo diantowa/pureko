@@ -122,6 +122,11 @@ pub struct Stream {
     /// What is selected by default so far: the menu's preview.
     pub bytes: u64,
     pub items: usize,
+    /// Opt-in (Tier 2/3, non-blocked) items found so far.
+    pub pick_bytes: u64,
+    pub pick_items: usize,
+    /// Blocked items waiting on a running app or tool.
+    pub waiting_bytes: u64,
     /// Something with an unknown size (the Trash without Full Disk Access) is in there.
     pub unknown: bool,
     /// Sizes measured and not handed to `growth` yet.
@@ -142,6 +147,9 @@ impl Stream {
             took: None,
             bytes: 0,
             items: 0,
+            pick_bytes: 0,
+            pick_items: 0,
+            waiting_bytes: 0,
             unknown: false,
             sizes,
         }
@@ -203,7 +211,14 @@ impl Stream {
                 self.bytes += item.bytes;
                 self.unknown |= item.unknown_size;
             }
-            Found::Item(_) => {}
+            Found::Item(item) if item.blocked.is_some() => {
+                self.waiting_bytes = self.waiting_bytes.saturating_add(item.bytes);
+            }
+            Found::Item(item) => {
+                self.pick_items += 1;
+                self.pick_bytes = self.pick_bytes.saturating_add(item.bytes);
+                self.unknown |= item.unknown_size;
+            }
             Found::Done(_) => {
                 self.left = self.left.saturating_sub(1);
                 if self.left == 0 {

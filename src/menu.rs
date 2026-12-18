@@ -4,11 +4,12 @@
 use crate::config::Config;
 use crate::logo;
 use crate::model::human;
-use crate::palette::{Outcome as PaletteOutcome, Palette};
+use crate::palette::{Outcome as PaletteOutcome, Palette, run_update_pause};
 use crate::platform::{HAS_APPS, TEXT};
 use crate::scan::Stream;
 use crate::setup;
 use crate::ui::{Exit, TICK, header, spinner};
+use crate::update::UpdateHint;
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
@@ -25,6 +26,11 @@ pub enum Mode {
     Junk,
     Uninstall,
     Diy,
+}
+
+pub enum MenuChoice {
+    Open(Mode),
+    Refresh,
 }
 
 struct Entry {
@@ -82,6 +88,7 @@ fn entries() -> Vec<Entry> {
 
 /// `cursor` survives between visits, so coming back lands where you left. `intro` plays the
 /// pleco first: only on the first visit.
+#[allow(clippy::too_many_arguments)]
 pub fn pick(
     dev: &mut Stream,
     junk: &mut Stream,
@@ -90,24 +97,35 @@ pub fn pick(
     intro: bool,
     home: &Path,
     cfg: &mut Config,
-) -> Result<Exit<Mode>> {
+    update_hint: &UpdateHint,
+    flash: &mut Option<String>,
+) -> Result<Exit<MenuChoice>> {
     let entries = entries();
     let mut play = intro;
-    let mut flash: Option<String> = None;
     loop {
         let mut terminal = ratatui::init();
         let result = play_intro(&mut terminal, dev, junk, play).and_then(|go_on| {
-            if go_on { event_loop(&mut terminal, &entries, dev, junk, free, cursor, home, cfg, &mut flash) } else { Ok(MenuOut::Quit) }
+            if go_on {
+                event_loop(&mut terminal, &entries, dev, junk, free, cursor, home, cfg, update_hint, flash)
+            } else {
+                Ok(MenuOut::Quit)
+            }
         });
         ratatui::restore();
         play = false;
         match result? {
-            MenuOut::Done(m) => return Ok(Exit::Done(m)),
+            MenuOut::Done(m) => return Ok(Exit::Done(MenuChoice::Open(m))),
+            MenuOut::Refresh => return Ok(Exit::Done(MenuChoice::Refresh)),
             MenuOut::Quit => return Ok(Exit::Quit),
             MenuOut::RunSetup => {
                 let _ = setup::run(home, true);
                 *cfg = crate::config::load(home);
-                flash = Some("setup updated".to_string());
+                *flash = Some("setup updated".to_string());
+                return Ok(Exit::Done(MenuChoice::Refresh));
+            }
+            MenuOut::RunUpdate => {
+                run_update_pause(home);
+                *flash = Some("returned from update".to_string());
             }
         }
     }
@@ -115,8 +133,10 @@ pub fn pick(
 
 enum MenuOut {
     Done(Mode),
+    Refresh,
     Quit,
     RunSetup,
+    RunUpdate,
 }
 
 /// Plays until it ends or a key is pressed; false when that key was ctrl-c.
@@ -153,6 +173,7 @@ fn event_loop(
     cursor: &mut usize,
     home: &Path,
     cfg: &mut Config,
+    update_hint: &UpdateHint,
     flash: &mut Option<String>,
 ) -> Result<MenuOut> {
     let mut tick = 0usize;
@@ -160,13 +181,21 @@ fn event_loop(
     loop {
         dev.poll();
         junk.poll();
+        let newer = update_hint.available();
         terminal.draw(|f| {
-            draw(f, entries, dev, junk, free, *cursor, tick, flash.as_deref());
+            draw(f, entries, dev, junk, free, *cursor, tick, flash.as_deref(), newer.as_deref());
             if let Some(p) = &palette {
                 p.draw(f, cfg);
             }
         })?;
-        let wait = if dev.done() && junk.done() { Duration::from_secs(3600) } else { TICK };
+        // Keep a light poll while scanning or while waiting for the first background update check.
+        let wait = if !dev.done() || !junk.done() {
+            TICK
+        } else if cfg.check_updates && newer.is_none() && tick < 40 {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(3600)
+        };
         if !event::poll(wait)? {
             tick = tick.wrapping_add(1);
             continue;
@@ -182,7 +211,12 @@ fn event_loop(
                     palette = None;
                     *flash = msg;
                 }
+                PaletteOutcome::Rescan(msg) => {
+                    *flash = msg;
+                    return Ok(MenuOut::Refresh);
+                }
                 PaletteOutcome::RunSetup => return Ok(MenuOut::RunSetup),
+                PaletteOutcome::RunUpdate => return Ok(MenuOut::RunUpdate),
             }
             continue;
         }
@@ -191,6 +225,10 @@ fn event_loop(
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(MenuOut::Quit),
             KeyCode::Char('q') | KeyCode::Esc => return Ok(MenuOut::Quit),
+            KeyCode::Char('r') => {
+                *flash = Some("Refreshed scan.".to_string());
+                return Ok(MenuOut::Refresh);
+            }
             KeyCode::Char(':') => palette = Some(Palette::new()),
             KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => *cursor = (*cursor + 1).min(last),
@@ -211,20 +249,34 @@ fn event_loop(
     }
 }
 
-/// The right column: what a scan has found so far.
+/// The right column: what a scan has found so far (including opt-in / waiting items so nothing
+/// is falsely hidden behind "nothing to clean").
 fn found(stream: &Stream, spin: &'static str) -> Line<'static> {
     let size = human(stream.bytes);
     let trash = if stream.unknown { " + Trash" } else { "" };
     match (stream.done(), stream.items) {
+        (false, 0) if stream.pick_items > 0 => Line::from(format!("{spin} {} opt-in", human(stream.pick_bytes))).cyan(),
         (false, 0) => Line::from(format!("{spin} looking")).cyan(),
         (false, _) => Line::from(format!("{spin} {size}{trash}")).cyan(),
+        (true, 0) if stream.pick_items > 0 => Line::from(format!("{} opt-in", human(stream.pick_bytes))).yellow(),
+        (true, 0) if stream.waiting_bytes > 0 => Line::from(format!("{} waiting", human(stream.waiting_bytes))).dark_gray(),
         (true, 0) => Line::from("✓ nothing to clean").green(),
         (true, _) => Line::from(format!("{size}{trash}")).bold(),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Option<u64>, cursor: usize, tick: usize, flash: Option<&str>) {
+fn draw(
+    f: &mut Frame,
+    entries: &[Entry],
+    dev: &Stream,
+    junk: &Stream,
+    free: Option<u64>,
+    cursor: usize,
+    tick: usize,
+    flash: Option<&str>,
+    newer: Option<&str>,
+) {
     let [head, intro, body, info, foot] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(2),
@@ -233,7 +285,8 @@ fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Opt
         Constraint::Length(2),
     ])
     .areas(f.area());
-    f.render_widget(header(free, Span::raw("")), head);
+    let badge = newer.map_or_else(|| Span::raw(""), |tag| format!("  ·  {tag} available (:update)").yellow());
+    f.render_widget(header(free, badge), head);
     f.render_widget(Line::from(" What do you want to free up?").bold(), intro);
 
     let spin = spinner(tick);
@@ -275,6 +328,8 @@ fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Opt
         " move · ".dark_gray(),
         format!("1-{}", entries.len()).bold(),
         " jump · ".dark_gray(),
+        "r".bold(),
+        " refresh · ".dark_gray(),
         ":".bold(),
         " settings · ".dark_gray(),
         "q".bold(),

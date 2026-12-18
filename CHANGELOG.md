@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- TUI refresh (`r` / `:refresh`): re-scans running processes, free disk space and config thresholds
+  live from the start menu, clean screen and uninstall screen (and auto-rescans when `idle_days` or
+  `keep_builds_days` is changed in `:`).
+- Start menu now shows opt-in and waiting totals (e.g. `1.9 GB opt-in`) instead of `✓ nothing to
+  clean` when only Tier 2/3 or blocked items are present.
+- Confirmed quit/force-kill in `pureko uninstall` (macOS): press `K` on a running app, confirm (`y`
+  for graceful quit, `F` to force-kill processes inside that `.app` bundle only, any other key to
+  cancel), and the row refreshes immediately so you can select and uninstall it without leaving
+  pureko.
+- 24-hour cached update hint in the interactive TUI header (`vX.Y.Z available (:update)`), plus
+  `:update` and `:check_updates on|off` in the `:` palette (`check_updates = true` in config; never
+  runs in scripts, `--yes`, `--json`, `check` or `monitor`).
+
 ## 0.3.0
 
 - Active Rust `target/` smart trimming (`pureko dev`):

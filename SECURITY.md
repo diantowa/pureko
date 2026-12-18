@@ -36,9 +36,11 @@ Supported: the latest release only.
 
 `pureko skill` writes one file, `SKILL.md`, in the skill folders of agents you have, never through a link, and `--remove` takes away only a SKILL.md that is pureko's.
 
-pureko sends no telemetry, never updates itself on its own, and runs no background daemon unless
+pureko sends no telemetry, never installs updates on its own, and runs no background daemon unless
 you explicitly enable `pureko monitor on` (which uses the OS scheduler — launchd or a systemd user
-timer — with 0 KB RAM resident between checks, and `pureko monitor off` removes it completely). It
-never opens a network connection unless you explicitly run `pureko update`, which checks GitHub
-Releases over HTTPS (TLS 1.2+), verifies the sha256 checksum (and signed build provenance when `gh`
-is signed in) and only replaces a binary inside your home folder.
+timer — with 0 KB RAM resident between checks, and `pureko monitor off` removes it completely). In
+an interactive terminal TUI, pureko checks the latest GitHub Releases redirect URL at most once
+every 24 hours to show an update hint (disabled with `pureko config check_updates false`; never
+runs in scripts, `--yes`, `--json`, `check` or `monitor`). Running `pureko update` downloads over
+HTTPS (TLS 1.2+), verifies the sha256 checksum (and signed build provenance when `gh` is signed in)
+and only replaces a binary inside your home folder.

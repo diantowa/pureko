@@ -52,6 +52,7 @@ pub struct Config {
     pub monitor_interval_mins: u64,
     pub monitor: bool,
     pub agent: bool,
+    pub check_updates: bool,
 }
 
 impl Default for Config {
@@ -65,6 +66,7 @@ impl Default for Config {
             monitor_interval_mins: 30,
             monitor: false,
             agent: false,
+            check_updates: true,
         }
     }
 }
@@ -164,6 +166,11 @@ pub fn parse(text: &str) -> Config {
                     cfg.agent = b;
                 }
             }
+            "check_updates" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.check_updates = b;
+                }
+            }
             _ => {}
         }
     }
@@ -190,7 +197,9 @@ pub fn render(cfg: &Config) -> String {
          # Scheduled disk monitor (managed via `pureko monitor`)\n\
          monitor = {}\n\n\
          # AI agent integration set up during `pureko setup`\n\
-         agent = {}\n",
+         agent = {}\n\n\
+         # Check GitHub Releases at most once per 24h when opening the interactive TUI\n\
+         check_updates = {}\n",
         cfg.level.as_str(),
         cfg.idle_days,
         cfg.keep_builds_days,
@@ -199,6 +208,7 @@ pub fn render(cfg: &Config) -> String {
         cfg.monitor_interval_mins,
         cfg.monitor,
         cfg.agent,
+        cfg.check_updates,
     )
 }
 
@@ -234,9 +244,10 @@ pub fn get_key(cfg: &Config, key: &str) -> Result<String> {
         "monitor_interval_mins" => Ok(cfg.monitor_interval_mins.to_string()),
         "monitor" => Ok(cfg.monitor.to_string()),
         "agent" => Ok(cfg.agent.to_string()),
+        "check_updates" => Ok(cfg.check_updates.to_string()),
         _ => {
             bail!(
-                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent)"
+                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent, check_updates)"
             )
         }
     }
@@ -279,9 +290,12 @@ pub fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         "agent" => {
             cfg.agent = parse_bool(value).with_context(|| format!("invalid agent `{value}` (use: true, false)"))?;
         }
+        "check_updates" => {
+            cfg.check_updates = parse_bool(value).with_context(|| format!("invalid check_updates `{value}` (use: true, false)"))?;
+        }
         _ => {
             bail!(
-                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent)"
+                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent, check_updates)"
             )
         }
     }
@@ -296,7 +310,7 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
             let file = path(home);
             if as_json {
                 println!(
-                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"keep_builds_days\":{},\"set_aside_days\":{},\"low_disk_gb\":{},\"monitor_interval_mins\":{},\"monitor\":{},\"agent\":{}}}",
+                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"keep_builds_days\":{},\"set_aside_days\":{},\"low_disk_gb\":{},\"monitor_interval_mins\":{},\"monitor\":{},\"agent\":{},\"check_updates\":{}}}",
                     json::string(&file.display().to_string()),
                     file.is_file(),
                     json::string(cfg.level.as_str()),
@@ -307,6 +321,7 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
                     cfg.monitor_interval_mins,
                     cfg.monitor,
                     cfg.agent,
+                    cfg.check_updates,
                 );
             } else {
                 println!("Config: {}{}", tilde(&file, home), if file.is_file() { "" } else { " (defaults, not saved yet)" });
@@ -318,6 +333,7 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
                 println!("  monitor_interval_mins = {}", cfg.monitor_interval_mins);
                 println!("  monitor               = {}", cfg.monitor);
                 println!("  agent                 = {}", cfg.agent);
+                println!("  check_updates         = {}", cfg.check_updates);
             }
             Ok(())
         }
@@ -411,7 +427,8 @@ future_key = "ignored"
                 low_disk_gb: 10,
                 monitor_interval_mins: 30,
                 monitor: true,
-                agent: true
+                agent: true,
+                check_updates: true,
             }
         );
         assert_eq!(parse(&render(&cfg)), cfg);
@@ -446,6 +463,7 @@ future_key = "ignored"
             monitor_interval_mins: 60,
             monitor: false,
             agent: true,
+            check_updates: false,
         };
         fs::write(&file, render(&cfg)).unwrap();
         assert_eq!(parse(&fs::read_to_string(&file).unwrap()), cfg);

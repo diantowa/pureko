@@ -35,6 +35,103 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const REPO: &str = "diantowa/pureko";
 #[cfg(unix)]
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
+#[cfg(unix)]
+const CACHE_FILE: &str = "update-check.tsv";
+#[cfg(unix)]
+const CHECK_INTERVAL_SECS: u64 = 86_400;
+
+/// Non-blocking 24-hour cached update check for the interactive TUI header.
+///
+/// If a check already ran in the last 24 hours, returns immediately from disk with zero network
+/// activity. Otherwise spawns a lightweight background thread (`curl --max-time 3`) that updates
+/// the cache and exposes the newer tag if one exists.
+pub struct UpdateHint {
+    #[cfg(unix)]
+    latest: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl UpdateHint {
+    /// Starts (or reads cached) update check when `enabled` is true; otherwise inert.
+    pub fn start(home: &Path, enabled: bool) -> Self {
+        #[cfg(windows)]
+        {
+            let _ = (home, enabled);
+            Self {}
+        }
+        #[cfg(unix)]
+        {
+            let latest = std::sync::Arc::new(std::sync::Mutex::new(None));
+            if !enabled {
+                return Self { latest };
+            }
+            let current = parse_version(CURRENT);
+            let cache_path = crate::platform::data_dir(home).join(CACHE_FILE);
+            let now = now_secs();
+            if let Some((checked_at, tag)) = read_cache(&cache_path)
+                && now.saturating_sub(checked_at) < CHECK_INTERVAL_SECS
+            {
+                if is_newer(&tag, current)
+                    && let Ok(mut slot) = latest.lock()
+                {
+                    *slot = Some(tag);
+                }
+                return Self { latest };
+            }
+            let slot = std::sync::Arc::clone(&latest);
+            std::thread::spawn(move || {
+                if let Ok(tag) = latest_tag_timeout(3) {
+                    write_cache(&cache_path, now, &tag);
+                    if is_newer(&tag, current)
+                        && let Ok(mut guard) = slot.lock()
+                    {
+                        *guard = Some(tag);
+                    }
+                }
+            });
+            Self { latest }
+        }
+    }
+
+    /// Returns `Some("v0.4.0")` if a newer release is known.
+    pub fn available(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            None
+        }
+        #[cfg(unix)]
+        {
+            self.latest.lock().ok().and_then(|g| g.clone())
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_newer(tag: &str, current: Option<(u64, u64, u64)>) -> bool {
+    matches!((parse_version(tag), current), (Some(t), Some(c)) if t > c)
+}
+
+#[cfg(unix)]
+fn read_cache(path: &Path) -> Option<(u64, String)> {
+    let text = fs::read_to_string(path).ok()?;
+    let (at, tag) = text.trim().split_once('\t')?;
+    let at: u64 = at.parse().ok()?;
+    let tag = normalize_tag(tag).ok()?;
+    Some((at, tag))
+}
+
+#[cfg(unix)]
+fn write_cache(path: &Path, at: u64, tag: &str) {
+    let Some(dir) = path.parent() else { return };
+    let aside = dir.join(format!("{CACHE_FILE}.new"));
+    if fs::create_dir_all(dir).is_ok() && fs::write(&aside, format!("{at}\t{tag}\n")).is_ok() {
+        let _ = fs::rename(&aside, path);
+    }
+}
+
+#[cfg(unix)]
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 
 /// How `pureko` was installed, when a package manager or dev build owns the binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,12 +370,20 @@ fn system_tool(name: &str) -> Result<PathBuf> {
 
 #[cfg(unix)]
 fn latest_tag() -> Result<String> {
+    latest_tag_timeout(15)
+}
+
+#[cfg(unix)]
+fn latest_tag_timeout(secs: u64) -> Result<String> {
     let curl = system_tool("curl")?;
+    let max_time = secs.to_string();
     let out = Command::new(curl)
         .args([
             "--proto",
             "=https",
             "--tlsv1.2",
+            "--max-time",
+            &max_time,
             "-fsSLI",
             "-o",
             "/dev/null",
@@ -480,5 +585,18 @@ mod tests {
         replace_binary(&fresh, &installed).unwrap();
         assert_eq!(fs::read(&installed).unwrap(), b"new-binary");
         assert_eq!(fs::metadata(&installed).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn update_hint_reads_fresh_cache_without_network() {
+        let home = crate::testing::TempHome::new("update-cache");
+        let cache = crate::platform::data_dir(home.path()).join(CACHE_FILE);
+        write_cache(&cache, now_secs(), "v99.0.0");
+        let hint = UpdateHint::start(home.path(), true);
+        assert_eq!(hint.available().as_deref(), Some("v99.0.0"));
+
+        let disabled = UpdateHint::start(home.path(), false);
+        assert_eq!(disabled.available(), None);
     }
 }

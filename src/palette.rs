@@ -17,8 +17,12 @@ pub enum Outcome {
     Stay,
     /// Close the palette, optionally showing a short flash message.
     Close(Option<String>),
+    /// Close the palette and immediately re-scan processes, free space and items.
+    Rescan(Option<String>),
     /// Leave the screen briefly to run `pureko setup`, then reload config.
     RunSetup,
+    /// Leave the screen briefly to run `pureko update`, then pause before returning.
+    RunUpdate,
 }
 
 #[derive(Clone, Copy)]
@@ -32,10 +36,14 @@ struct Entry {
 enum Action {
     Set(&'static str, &'static str),
     Monitor(bool),
+    Refresh,
+    Update,
     Setup,
 }
 
 const ENTRIES: &[Entry] = &[
+    Entry { cmd: "refresh", desc: "rescan disk, running apps and free space", action: Action::Refresh },
+    Entry { cmd: "update", desc: "check for and install a newer pureko release", action: Action::Update },
     Entry { cmd: "level plain", desc: "everyday words, consequence first", action: Action::Set("level", "plain") },
     Entry { cmd: "level technical", desc: "paths, sizes and mechanics", action: Action::Set("level", "technical") },
     Entry { cmd: "level full", desc: "plain consequences plus paths and why", action: Action::Set("level", "full") },
@@ -47,6 +55,8 @@ const ENTRIES: &[Entry] = &[
     Entry { cmd: "set_aside_days 7", desc: "keep set-aside sign-ins for 7 days", action: Action::Set("set_aside_days", "7") },
     Entry { cmd: "monitor on", desc: "enable 30m scheduled disk checks (0 KB idle)", action: Action::Monitor(true) },
     Entry { cmd: "monitor off", desc: "disable scheduled disk checks", action: Action::Monitor(false) },
+    Entry { cmd: "check_updates on", desc: "check for new releases once every 24h in TUI", action: Action::Set("check_updates", "true") },
+    Entry { cmd: "check_updates off", desc: "never check for updates when opening TUI", action: Action::Set("check_updates", "false") },
     Entry { cmd: "setup", desc: "run guided setup again", action: Action::Setup },
 ];
 
@@ -106,6 +116,8 @@ impl Palette {
         let matches = self.filtered();
         if let Some(entry) = matches.get(self.cursor) {
             return match entry.action {
+                Action::Refresh => Outcome::Rescan(Some("Rescanning…".into())),
+                Action::Update => Outcome::RunUpdate,
                 Action::Setup => Outcome::RunSetup,
                 Action::Monitor(on) => apply_monitor(home, cfg, on),
                 Action::Set(k, v) => apply_setting(home, cfg, k, v),
@@ -114,6 +126,8 @@ impl Palette {
         // Allow free-form `:key value` input (e.g. `:idle_days 21`).
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
         match parts.as_slice() {
+            ["refresh" | "recheck" | "rescan"] => Outcome::Rescan(Some("Rescanning…".into())),
+            ["update"] => Outcome::RunUpdate,
             ["setup"] => Outcome::RunSetup,
             [key, value] => apply_setting(home, cfg, key, value),
             _ => Outcome::Close(Some(format!("unknown command `:{trimmed}`"))),
@@ -156,8 +170,11 @@ impl Palette {
 fn apply_setting(home: &Path, cfg: &mut Config, key: &str, value: &str) -> Outcome {
     match config::set_key(cfg, key, value) {
         Ok(()) => match config::save(home, cfg) {
-            Ok(_) => Outcome::Close(Some(format!("{key} = {value} (saved)"))),
-            Err(e) => Outcome::Close(Some(format!("saved failed: {e:#}"))),
+            Ok(_) => {
+                let msg = Some(format!("{key} = {value} (saved)"));
+                if matches!(key, "idle_days" | "keep_builds_days") { Outcome::Rescan(msg) } else { Outcome::Close(msg) }
+            }
+            Err(e) => Outcome::Close(Some(format!("save failed: {e:#}"))),
         },
         Err(e) => Outcome::Close(Some(format!("{e:#}"))),
     }
@@ -187,6 +204,19 @@ fn is_active(action: Action, cfg: &Config) -> bool {
         Action::Set("idle_days", v) => v.parse::<u64>().ok() == Some(cfg.idle_days),
         Action::Set("set_aside_days", v) => v.parse::<u64>().ok() == Some(cfg.set_aside_days),
         Action::Monitor(on) => cfg.monitor == on,
+        Action::Set("check_updates", "true") => cfg.check_updates,
+        Action::Set("check_updates", "false") => !cfg.check_updates,
         _ => false,
     }
+}
+
+/// Runs `pureko update` outside raw mode and waits for Enter so the user can read the output.
+pub fn run_update_pause(home: &Path) {
+    if let Err(e) = crate::update::run(home, false, None, false) {
+        eprintln!("pureko: {e:#}");
+    }
+    print!("\nPress Enter to return to pureko… ");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let mut buf = String::new();
+    let _ = std::io::stdin().read_line(&mut buf);
 }

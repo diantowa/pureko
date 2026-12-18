@@ -30,7 +30,7 @@ mod watch;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use menu::Mode;
+use menu::{MenuChoice, Mode};
 use model::{Action, Category, Item, human};
 use scan::Stream;
 use std::collections::BTreeMap;
@@ -305,8 +305,8 @@ fn run() -> Result<()> {
     let mut env = Env { cli, home, user_dir, ctx, interactive, cfg };
 
     let flow = match env.cli.cmd.clone() {
-        Some(Cmd::Dev) => env.clean(&env.categories(&DEV), None, false)?,
-        Some(Cmd::Junk) => env.clean(&env.categories(&JUNK), None, false)?,
+        Some(Cmd::Dev) => env.clean(&env.categories(&DEV), None, false, None)?,
+        Some(Cmd::Junk) => env.clean(&env.categories(&JUNK), None, false, None)?,
         Some(Cmd::Uninstall) => {
             no_apps_yet("uninstall")?;
             env.need_screen(screens)?;
@@ -351,7 +351,7 @@ fn run() -> Result<()> {
             | Cmd::Monitor { .. },
         ) => return Ok(()),
         None if screens && env.cli.only.is_empty() => return env.menu(),
-        None => env.clean(&env.categories(&Category::ALL), None, false)?,
+        None => env.clean(&env.categories(&Category::ALL), None, false, None)?,
     };
     if !matches!(flow, Flow::Finished) {
         println!("Nothing deleted.");
@@ -378,6 +378,22 @@ impl Env {
         platform::free_space(&self.home)
     }
 
+    /// Re-reads running processes and config thresholds so a live TUI refresh reflects closed
+    /// apps and updated `idle_days` / `keep_builds_days`.
+    fn refresh_ctx(&mut self) {
+        let roots = if self.cli.roots.is_empty() { vec![self.home.clone()] } else { self.cli.roots.clone() };
+        let min_idle = self.cli.min_idle.unwrap_or(self.cfg.idle_days);
+        let keep_builds = self.cli.keep_builds.unwrap_or(self.cfg.keep_builds_days);
+        self.ctx = Arc::new(scan::Ctx::new(
+            self.home.clone(),
+            roots,
+            Duration::from_secs(min_idle * 86_400),
+            Duration::from_secs(keep_builds * 86_400),
+            self.user_dir.clone(),
+            platform::processes(),
+        ));
+    }
+
     /// What grew fast since the last run, from what these scans measured (see `growth`).
     fn growth(&self, streams: &mut [&mut Stream]) {
         let seen = streams.iter_mut().flat_map(|s| s.sizes()).collect();
@@ -386,20 +402,38 @@ impl Env {
 
     /// The first screen. Both scans start right away, so their sizes are there when you look.
     fn menu(&mut self) -> Result<()> {
+        let update_hint = update::UpdateHint::start(&self.home, self.cfg.check_updates);
         let mut dev = Stream::start(Arc::clone(&self.ctx), &DEV);
         let junk_categories = on_this_system(&JUNK);
         let mut junk = Stream::start(Arc::clone(&self.ctx), &junk_categories);
         let mut cursor = 0;
         let mut intro = true;
+        let mut flash: Option<String> = None;
         loop {
             let free = self.free();
-            let mode = match menu::pick(&mut dev, &mut junk, free, &mut cursor, std::mem::take(&mut intro), &self.home, &mut self.cfg)? {
-                Exit::Done(mode) => mode,
+            let mode = match menu::pick(
+                &mut dev,
+                &mut junk,
+                free,
+                &mut cursor,
+                std::mem::take(&mut intro),
+                &self.home,
+                &mut self.cfg,
+                &update_hint,
+                &mut flash,
+            )? {
+                Exit::Done(MenuChoice::Open(mode)) => mode,
+                Exit::Done(MenuChoice::Refresh) => {
+                    self.refresh_ctx();
+                    dev = Stream::start(Arc::clone(&self.ctx), &DEV);
+                    junk = Stream::start(Arc::clone(&self.ctx), &junk_categories);
+                    continue;
+                }
                 Exit::Back | Exit::Quit => break,
             };
             let flow = match mode {
-                Mode::Dev => self.clean(&DEV, Some(&mut dev), true)?,
-                Mode::Junk => self.clean(&junk_categories, Some(&mut junk), true)?,
+                Mode::Dev => self.clean(&DEV, Some(&mut dev), true, Some(&update_hint))?,
+                Mode::Junk => self.clean(&junk_categories, Some(&mut junk), true, Some(&update_hint))?,
                 Mode::Uninstall => self.uninstall(true)?,
                 Mode::Diy => self.diy(&self.home.clone(), true)?,
             };
@@ -418,7 +452,13 @@ impl Env {
     }
 
     /// The scan-and-clean screen; without a terminal (or with -y / -n), a printed preview.
-    fn clean(&mut self, categories: &[Category], stream: Option<&mut Stream>, back: bool) -> Result<Flow> {
+    fn clean(
+        &mut self,
+        categories: &[Category],
+        stream: Option<&mut Stream>,
+        back: bool,
+        update_hint: Option<&update::UpdateHint>,
+    ) -> Result<Flow> {
         let mut own;
         let stream = match stream {
             Some(s) => s,
@@ -428,21 +468,35 @@ impl Env {
             }
         };
         if self.interactive && !self.cli.yes && !self.cli.dry_run && !self.cli.json {
-            let free = self.free();
-            return match ui::choose(stream, categories, free, self.home.clone(), back, &mut self.cfg)? {
-                Exit::Done(choice) => {
-                    // Compared before cleaning: after it, what went is measured as empty.
-                    let grown = growth::check(&self.home, stream.sizes());
-                    let done = self.execute(choice.clean, &choice.waiting);
-                    growth::print(&grown, &self.home);
-                    done.map(|()| Flow::Finished)
-                }
-                Exit::Back => Ok(Flow::Back),
-                Exit::Quit => {
-                    self.growth(&mut [stream]);
-                    Ok(Flow::Quit)
+            let local_hint;
+            let hint = match update_hint {
+                Some(h) => h,
+                None => {
+                    local_hint = update::UpdateHint::start(&self.home, self.cfg.check_updates);
+                    &local_hint
                 }
             };
+            loop {
+                let free = self.free();
+                match ui::choose(stream, categories, free, self.home.clone(), back, &mut self.cfg, hint)? {
+                    Exit::Done(ui::Pick::Clean(choice)) => {
+                        // Compared before cleaning: after it, what went is measured as empty.
+                        let grown = growth::check(&self.home, stream.sizes());
+                        let done = self.execute(choice.clean, &choice.waiting);
+                        growth::print(&grown, &self.home);
+                        return done.map(|()| Flow::Finished);
+                    }
+                    Exit::Done(ui::Pick::Refresh) => {
+                        self.refresh_ctx();
+                        *stream = Stream::start(Arc::clone(&self.ctx), categories);
+                    }
+                    Exit::Back => return Ok(Flow::Back),
+                    Exit::Quit => {
+                        self.growth(&mut [stream]);
+                        return Ok(Flow::Quit);
+                    }
+                }
+            }
         }
 
         if !self.cli.json {
