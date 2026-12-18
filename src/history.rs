@@ -78,7 +78,7 @@ pub fn stamp(secs: u64) -> String {
 }
 
 /// `2026-12-21`: date-only UTC string for human expiry notices.
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub fn date_only(secs: u64) -> String {
     let (year, month, day, _) = civil(secs);
     format!("{year:04}-{month:02}-{day:02}")
