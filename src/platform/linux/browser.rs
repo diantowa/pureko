@@ -1,13 +1,7 @@
-//! Browsers on Linux keep their caches apart from the profile: in ~/.cache for a normal install,
-//! inside the sandbox for a Snap (Firefox on Ubuntu) or a Flatpak. Each such folder is cache
-//! through and through, so it goes whole. Bookmarks, passwords and history live in ~/.config or
-//! ~/.mozilla and stay.
-
 use crate::model::{Action, Category, Item, home_rel};
 use crate::scan::{Ctx, is_real_dir};
 use std::path::Path;
 
-/// (name, the file names of its program, its cache folders relative to home)
 const BROWSERS: &[(&str, &[&str], &[&str])] = &[
     ("Chrome", &["chrome"], &[".cache/google-chrome", ".var/app/com.google.Chrome/cache"]),
     ("Chrome Beta", &["chrome"], &[".cache/google-chrome-beta"]),
@@ -50,8 +44,9 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                 Some(".var") => format!("{name} (Flatpak)"),
                 _ => (*name).to_string(),
             };
-            let mut item = Item::new(Category::Browser, label.clone(), path, Action::Remove).with_detail(home_rel(rel)).with_explain(
-                format!("Browser disk cache for {label}"),
+            let what = format!("Browser disk cache for {label}");
+            let mut item = Item::new(Category::Browser, label, path, Action::Remove).with_detail(home_rel(rel)).with_explain(
+                what,
                 "Saved web pages, images and compiled scripts kept to load sites faster.",
                 "Rebuilt as you browse. Bookmarks, passwords, cookies and history stay untouched.",
             );
@@ -62,13 +57,10 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     items
 }
 
-/// The browser scanner cleans this sandboxed app's cache (`.var/app/<id>/cache`,
-/// `snap/<name>/common/.cache`), so the system scanner leaves it alone.
 pub fn owns(rel: &str) -> bool {
     BROWSERS.iter().flat_map(|(_, _, folders)| folders.iter()).any(|f| *f == rel)
 }
 
-/// Is this process (a path, or just a name) one of the browser's programs?
 fn runs(process: &str, programs: &[&str]) -> bool {
     Path::new(process).file_name().and_then(|n| n.to_str()).is_some_and(|n| programs.contains(&n))
 }
@@ -87,8 +79,6 @@ mod tests {
 
     #[test]
     fn the_app_scanner_never_takes_a_browser_cache() {
-        // Two scanners handing out the same folder would clean it twice, once without waiting
-        // for the browser to close.
         for (name, _, folders) in BROWSERS {
             for rel in folders.iter().filter_map(|f| f.strip_prefix(".cache/")) {
                 assert!(OWNED_APP_CACHES.contains(&rel), "{name}: add {rel} to OWNED_APP_CACHES");

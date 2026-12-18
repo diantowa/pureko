@@ -1,12 +1,3 @@
-//! Stale temp files, crash dumps, Windows error reports, graphics shader caches, Windows' own
-//! download caches and old app versions (Squirrel, Scoop), all in your own folders. Also the
-//! Recycle Bin.
-//!
-//! Left alone: thumbnail and icon caches and WebCache, which Explorer and Windows keep open.
-//!
-//! Deliberately not here: anything under `C:\Windows` (WinSxS, the update cache, Prefetch). They
-//! need an administrator, and Windows cleans them itself through Disk Cleanup.
-
 use crate::model::{Action, Category, Item};
 use crate::scan::{Ctx, age, children, is_real_dir};
 use std::ffi::OsStr;
@@ -14,10 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// A temp entry untouched this long is no longer in use by whoever made it.
 const TEMP_MIN_AGE: Duration = Duration::from_secs(86_400);
 
-/// Relative to home; emptied, the folder itself stays.
 const LEFTOVERS: &[(&str, &str)] = &[
     ("Crash dumps", r"AppData\Local\CrashDumps"),
     ("Windows error reports", r"AppData\Local\Microsoft\Windows\WER\ReportArchive"),
@@ -33,7 +22,6 @@ const LEFTOVERS: &[(&str, &str)] = &[
     ("Squirrel installer leftovers", r"AppData\Local\SquirrelTemp"),
 ];
 
-/// An old app version untouched this long is not the one running.
 const OLD_VERSION_MIN_AGE: Duration = Duration::from_secs(7 * 86_400);
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
@@ -69,9 +57,6 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     items
 }
 
-/// Apps installed with Squirrel (Discord, Slack, GitHub Desktop, ...) keep each update in its own
-/// `app-<version>` folder next to `Update.exe`, and often leave the old ones behind. The newest
-/// stays.
 fn squirrel_old_versions(ctx: &Ctx, items: &mut Vec<Item>) {
     for (app, dir) in children(&ctx.home.join(r"AppData\Local")) {
         if !dir.join("Update.exe").is_file() {
@@ -82,7 +67,7 @@ fn squirrel_old_versions(ctx: &Ctx, items: &mut Vec<Item>) {
             .filter(|(name, path)| name.starts_with("app-") && is_real_dir(path))
             .filter_map(|(name, path)| Some((age(&path)?, name, path)))
             .collect();
-        // Newest first; it stays.
+        // Smallest age (newest version) stays.
         versions.sort();
         for (age, name, path) in versions.into_iter().skip(1) {
             if age >= OLD_VERSION_MIN_AGE {
@@ -99,13 +84,11 @@ fn squirrel_old_versions(ctx: &Ctx, items: &mut Vec<Item>) {
     }
 }
 
-/// Scoop keeps every version it installed; `current` links to the one in use. The others are what
-/// `scoop cleanup` removes.
 fn scoop_old_versions(ctx: &Ctx, items: &mut Vec<Item>) {
     for (app, dir) in children(&ctx.home.join(r"scoop\apps")) {
         let Ok(current) = fs::read_link(dir.join("current")) else { continue };
         let Some(in_use) = current.file_name() else { continue };
-        // `children` leaves out links, so `current` itself is not listed.
+        // `children` skips links/junctions, so `current` itself is excluded.
         for (version, path) in children(&dir) {
             if OsStr::new(&version) != in_use && is_real_dir(&path) {
                 let item = Item::new(Category::System, format!("old version · {app} {version}"), path, Action::Remove)
@@ -121,8 +104,7 @@ fn scoop_old_versions(ctx: &Ctx, items: &mut Vec<Item>) {
     }
 }
 
-/// The Recycle Bin of every drive, emptied by Windows itself. Only the system drive's is sized:
-/// the others can't be read without walking every drive.
+/// Sizes only the system drive's Recycle Bin; emptying clears all drives.
 pub fn recycle_bin(_ctx: &Ctx) -> Vec<Item> {
     if !trash::os_limited::list().is_ok_and(|items| !items.is_empty()) {
         return Vec::new();

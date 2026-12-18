@@ -1,13 +1,10 @@
-//! The undoable delete: move to the Trash, for what the user picked by hand.
-
 use crate::clean::reason;
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// Apple's `trash` (macOS 15+), called by absolute path so a `trash` earlier on PATH never gets
-/// the request; else Finder through AppleScript, the path passed as an argument and never
-/// spliced into the script. Finder also asks for a password when an app belongs to root.
+/// Uses `/usr/bin/trash` (macOS 15+) by absolute path so a PATH binary can't intercept it,
+/// falling back to Finder (which passes the path as argv, never spliced into AppleScript).
 pub fn move_to_trash(path: &Path) -> Result<()> {
     ensure!(path.is_absolute(), "not an absolute path");
     let apple = Path::new("/usr/bin/trash");
@@ -19,7 +16,7 @@ pub fn move_to_trash(path: &Path) -> Result<()> {
     if out.status.success() {
         return Ok(());
     }
-    // `trash` can't ask for a password; Finder can (an app installed by a .pkg belongs to root).
+    // `/usr/bin/trash` can't prompt for a password; Finder can (for root-owned .pkg apps).
     if apple.exists() && finder(path)?.status.success() {
         return Ok(());
     }
