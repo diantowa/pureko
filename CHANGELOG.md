@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Active Rust `target/` smart trimming (`pureko dev`):
   - Projects where `cargo` or `rustc` is running right now are blocked (detected via process
@@ -95,9 +95,6 @@
 - Scoop: `scoop bucket add pureko https://github.com/diantowa/pureko`, then
   `scoop install pureko`.
 - Releases now carry Windows builds for x64 and ARM64.
-
-## 0.3.0
-
 - An installer: `curl -fsSL https://pureko.diantowa.com/install | sh` downloads the latest
   release, checks its sha256 (and its build provenance when the GitHub CLI is signed in), puts
   pureko in `~/.pureko/bin`, adds that to your PATH once and sets up the agent skill.
