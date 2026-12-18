@@ -86,13 +86,22 @@ impl Look {
 pub fn places(home: &Path) -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = Vec::new();
     for rel in platform::APP_CACHES.iter().chain(platform::APP_LOGS) {
-        places.extend(children(&home.join(rel)).into_iter().map(|(_, path)| path));
+        places.extend(children(&home.join(rel)).into_iter().filter(|(name, _)| !platform::is_system_entry(name)).map(|(_, path)| path));
     }
     for rel in platform::APP_DATA {
-        places.extend(children(&home.join(rel)).into_iter().map(|(_, app)| app.join("logs")).filter(|p| is_real_dir(p)));
+        places.extend(
+            children(&home.join(rel))
+                .into_iter()
+                .filter(|(name, _)| !platform::is_system_entry(name))
+                .map(|(_, app)| app.join("logs"))
+                .filter(|p| is_real_dir(p)),
+        );
     }
     places.extend(agent_log_dirs(home).into_iter().map(|(_, path)| path));
-    places.extend(platform::canonicalize(&std::env::temp_dir()).ok().filter(|t| is_real_dir(t)));
+    // Expand $TMPDIR per entry so TCC-protected Apple daemon temp folders are skipped.
+    if let Some(temp) = platform::canonicalize(&std::env::temp_dir()).ok().filter(|t| is_real_dir(t)) {
+        places.extend(children(&temp).into_iter().filter(|(name, _)| !platform::is_system_entry(name)).map(|(_, path)| path));
+    }
     places.sort();
     places.dedup();
     places
@@ -372,5 +381,23 @@ mod tests {
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
         assert_eq!(change(Some(2_000_000_000), Some(1_880_000_000)), "−120.0 MB");
         assert_eq!(change(Some(1), Some(1)), "");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn places_skips_apple_tcc_folders() {
+        let home = crate::testing::TempHome::new("watch-skip-apple");
+        let music_cache = home.dir("Library/Caches/com.apple.Music");
+        let amp_cache = home.dir("Library/Caches/com.apple.AMPLibraryAgent");
+        let music_logs = home.dir("Library/Application Support/Music/logs");
+        let app_cache = home.dir("Library/Caches/com.example.App");
+        let app_logs = home.dir("Library/Application Support/Example/logs");
+
+        let watched = places(home.path());
+        assert!(!watched.contains(&music_cache));
+        assert!(!watched.contains(&amp_cache));
+        assert!(!watched.contains(&music_logs));
+        assert!(watched.contains(&app_cache));
+        assert!(watched.contains(&app_logs));
     }
 }

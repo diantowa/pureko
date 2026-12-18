@@ -1,6 +1,6 @@
 use super::{Ctx, is_real_dir, login, runs_from, tools};
 use crate::model::{Action, Category, Item, home_rel};
-use crate::platform::{self, APP_CACHES, APP_DATA, APP_LOGS, ELECTRON_CACHES, HAS_APPS, OWNED_APP_CACHES, SYSTEM_PREFIXES};
+use crate::platform::{self, APP_CACHES, APP_DATA, APP_LOGS, ELECTRON_CACHES, HAS_APPS, OWNED_APP_CACHES};
 use crate::uninstall::bundle_id;
 use rayon::prelude::*;
 use std::fs;
@@ -15,7 +15,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         items.par_extend(
             subdirs(&ctx.home.join(rel))
                 .into_par_iter()
-                .filter(|(name, _)| !SYSTEM_PREFIXES.iter().any(|p| name.starts_with(p)) && !OWNED_APP_CACHES.contains(&name.as_str()))
+                .filter(|(name, _)| !platform::is_system_entry(name) && !OWNED_APP_CACHES.contains(&name.as_str()))
                 .flat_map(|(name, path)| app_cache(ctx, &running, rel, name, path)),
         );
     }
@@ -36,6 +36,9 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     for rel in APP_DATA {
         let data = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
         for (app, app_dir) in subdirs(&ctx.home.join(rel)) {
+            if platform::is_system_entry(&app) {
+                continue;
+            }
             let mut open: Option<Option<String>> = None;
             for cache in ELECTRON_CACHES {
                 let path = app_dir.join(cache);

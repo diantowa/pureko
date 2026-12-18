@@ -75,6 +75,7 @@ pub const APP_CACHES: &[&str] = &[];
 pub const APP_LOGS: &[&str] = &[];
 pub const APP_DATA: &[&str] = &[r"AppData\Roaming", r"AppData\Local"];
 pub const SYSTEM_PREFIXES: &[&str] = &["Microsoft"];
+pub const SYSTEM_ENTRIES: &[&str] = &[];
 
 // `go` is the module cache whose sources ship their own package.json files.
 pub const SKIP_IN_HOME: &[&str] = &["AppData", "Pictures", "Music", "Videos", "Saved Games", "go", "scoop"];

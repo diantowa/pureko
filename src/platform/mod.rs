@@ -16,6 +16,14 @@ pub use windows::*;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 compile_error!("pureko runs on macOS, Linux and Windows");
 
+/// Matches OS-owned / TCC-protected folder names (`com.apple.*`, Apple media/daemon folders, etc.)
+/// that scanners, `watch`, `monitor`, and `check` must never probe.
+pub fn is_system_entry(name: &str) -> bool {
+    SYSTEM_PREFIXES.iter().any(|p| {
+        if cfg!(target_os = "linux") { name.starts_with(p) } else { name.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p)) }
+    }) || SYSTEM_ENTRIES.iter().any(|e| if cfg!(target_os = "linux") { name == *e } else { name.eq_ignore_ascii_case(e) })
+}
+
 #[cfg_attr(windows, allow(dead_code, reason = "Windows has no way to list them without a driver"))]
 pub struct OpenFile {
     pub pid: u32,

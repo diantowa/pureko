@@ -21,7 +21,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     if let Some(temp) = ctx.user_dir.as_ref().map(|d| d.join("T")) {
         for (name, path) in children(&temp) {
             // Apple daemons keep TCC-protected sandboxed state here.
-            if name.starts_with("com.apple.") || name == "TemporaryItems" {
+            if crate::platform::is_system_entry(&name) {
                 continue;
             }
             let Some(age) = age(&path).filter(|a| *a >= TEMP_MIN_AGE) else { continue };

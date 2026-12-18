@@ -104,6 +104,7 @@ pub const APP_CACHES: &[&str] = &[".cache"];
 pub const APP_LOGS: &[&str] = &[];
 pub const APP_DATA: &[&str] = &[".config"];
 pub const SYSTEM_PREFIXES: &[&str] = &[];
+pub const SYSTEM_ENTRIES: &[&str] = &[];
 
 // `go` is the module cache whose sources ship their own package.json files.
 pub const SKIP_IN_HOME: &[&str] = &["snap", "go", "Pictures", "Music", "Videos", "Public"];

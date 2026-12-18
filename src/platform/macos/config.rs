@@ -54,6 +54,33 @@ pub const APP_CACHES: &[&str] = &["Library/Caches", ".cache"];
 pub const APP_LOGS: &[&str] = &["Library/Logs"];
 pub const APP_DATA: &[&str] = &["Library/Application Support"];
 pub const SYSTEM_PREFIXES: &[&str] = &["com.apple."];
+// Apple-owned / TCC-protected folder names without a `com.apple.` prefix in Library or $TMPDIR;
+// probing these from a launchd job triggers macOS privacy prompts (Apple Music, Photos, etc.).
+pub const SYSTEM_ENTRIES: &[&str] = &[
+    "TemporaryItems",
+    "Music",
+    "MobileSync",
+    "CloudDocs",
+    "AddressBook",
+    "CallHistoryDB",
+    "CallHistoryTransactions",
+    "FaceTime",
+    "Knowledge",
+    "Mail",
+    "Messages",
+    "Photos",
+    "PhotosSearch.aapbz",
+    "TV",
+    "Podcasts",
+    "FamilyCircle",
+    "itunescloudd",
+    "mediaanalysisd-access",
+    "duetexpertd",
+    "AMPLibraryAgent",
+    "AppleMediaServices",
+    "iTunes",
+    "iTunesCloud",
+];
 
 // `go` is the module cache whose sources ship their own package.json files.
 pub const SKIP_IN_HOME: &[&str] = &["Library", "Pictures", "Music", "Movies", "Applications", "Public", "go"];

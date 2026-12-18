@@ -158,6 +158,9 @@ fn find_runaway_logs(home: &Path, min_bytes: u64, max_age: Duration) -> Vec<Runa
     for rel in platform::APP_DATA {
         if let Ok(entries) = fs::read_dir(home.join(rel)) {
             for entry in entries.flatten() {
+                if entry.file_name().to_str().is_some_and(platform::is_system_entry) {
+                    continue;
+                }
                 let logs = entry.path().join("logs");
                 if logs.is_dir() {
                     roots.push(logs);
@@ -195,7 +198,7 @@ fn walk_logs(dir: &Path, depth: usize, min_bytes: u64, max_age: Duration, budget
         }
         let path = entry.path();
         if ft.is_dir() {
-            if depth > 1 {
+            if depth > 1 && !entry.file_name().to_str().is_some_and(platform::is_system_entry) {
                 walk_logs(&path, depth - 1, min_bytes, max_age, budget, found);
             }
             continue;
@@ -337,5 +340,18 @@ mod tests {
         // With --yes, truncates to 0 bytes.
         cut_cli(home.path(), &active.display().to_string(), &guard, false, true, false).unwrap();
         assert_eq!(fs::metadata(&active).unwrap().len(), 0);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn runaway_log_scan_skips_apple_tcc_folders() {
+        let home = TempHome::new("check-skip-apple");
+        let _music = home.file("Library/Application Support/Music/logs/huge.log", 16_384);
+        let _photos = home.file("Library/Logs/PhotosSearch.aapbz/huge.log", 16_384);
+        let app = home.file("Library/Application Support/Example/logs/huge.log", 16_384);
+
+        let found = find_runaway_logs(home.path(), 8_192, ACTIVE_LOG_AGE);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, app);
     }
 }
