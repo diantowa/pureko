@@ -53,9 +53,16 @@ fn old_extensions(ctx: &Ctx, editor: &str, dir: &Path) -> Vec<Item> {
         .filter(|path| is_real_dir(path))
         .map(|path| {
             let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut item = Item::new(Category::App, format!("{editor} · {}", extension_name(&folder)), path.clone(), Action::Remove);
+            let ext = extension_name(&folder);
+            let mut item = Item::new(Category::App, format!("{editor} · {ext}"), path.clone(), Action::Remove)
+                .with_detail("old version, replaced")
+                .with_explain(
+                    format!("Replaced {editor} extension ({ext})"),
+                    format!("Marked obsolete by {editor} after a newer version was installed."),
+                    "Not needed; the newer version is already installed.",
+                );
             item.blocked = runs_from(ctx.procs.as_deref(), &path);
-            item.with_detail("old version, replaced")
+            item
         })
         .collect();
     // The editor itself is gone: all its extensions are a leftover, listed whole there. Asked
@@ -81,9 +88,15 @@ fn old_servers(ctx: &Ctx, editor: &str, dir: &Path) -> Vec<Item> {
         .map(|(_, path)| {
             let build = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let short: String = build.chars().take(20).collect();
-            let mut item = Item::new(Category::App, format!("{editor} · old build {short}"), path.clone(), Action::Remove);
+            let mut item = Item::new(Category::App, format!("{editor} · old build {short}"), path.clone(), Action::Remove)
+                .with_detail(tilde(dir, &ctx.home))
+                .with_explain(
+                    format!("Old {editor} remote server build"),
+                    format!("Left behind after {editor} updated its remote server (SSH/WSL/container); the newest build stays."),
+                    "Re-downloaded automatically if an older client ever connects.",
+                );
             item.blocked = runs_from(ctx.procs.as_deref(), &path);
-            item.with_detail(tilde(dir, &ctx.home))
+            item
         })
         .collect()
 }
@@ -95,7 +108,13 @@ fn agent_logs(ctx: &Ctx) -> Vec<Item> {
         .into_iter()
         .map(|(label, path)| {
             let detail = tilde(&path, &ctx.home);
-            Item::new(Category::App, label, path, Action::Logs).with_detail(detail)
+            let owner = label.split(" · ").next().unwrap_or(&label);
+            let what = format!("Logs or recordings written by {owner}");
+            Item::new(Category::App, label, path, Action::Logs).with_detail(detail).with_explain(
+                what,
+                "Diagnostic logs or browser recordings saved by an AI agent tool.",
+                "Not needed; new logs are created as needed (active logs are emptied in place).",
+            )
         })
         .collect()
 }

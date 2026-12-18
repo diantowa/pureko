@@ -37,7 +37,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         let blocked = blocked(ctx, name, program);
         let mut add = |label: String, path: &Path| {
             if is_real_dir(path) {
-                let mut item = Item::new(Category::Browser, label, path.to_path_buf(), Action::Remove);
+                let mut item = Item::new(Category::Browser, label.clone(), path.to_path_buf(), Action::Remove).with_explain(
+                    format!("Browser disk cache ({label})"),
+                    "Saved web pages, images and compiled scripts kept to load sites faster.",
+                    "Rebuilt as you browse. Bookmarks, passwords, cookies and history stay untouched.",
+                );
                 item.blocked.clone_from(&blocked);
                 items.push(item);
             }
@@ -68,7 +72,12 @@ fn firefox(ctx: &Ctx) -> Vec<Item> {
         for cache in FIREFOX_CACHES {
             let path = dir.join(cache);
             if is_real_dir(&path) {
-                let mut item = Item::new(Category::Browser, format!("Firefox ({who}) · {cache}"), path, Action::Remove);
+                let label = format!("Firefox ({who}) · {cache}");
+                let mut item = Item::new(Category::Browser, label.clone(), path, Action::Remove).with_explain(
+                    format!("Browser disk cache ({label})"),
+                    "Saved web pages, images and compiled scripts kept to load sites faster.",
+                    "Rebuilt as you browse. Bookmarks, passwords, cookies and history stay untouched.",
+                );
                 item.blocked.clone_from(&blocked);
                 items.push(item);
             }

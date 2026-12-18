@@ -50,7 +50,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                 Some(".var") => format!("{name} (Flatpak)"),
                 _ => (*name).to_string(),
             };
-            let mut item = Item::new(Category::Browser, label, path, Action::Remove).with_detail(home_rel(rel));
+            let mut item = Item::new(Category::Browser, label.clone(), path, Action::Remove).with_detail(home_rel(rel)).with_explain(
+                format!("Browser disk cache for {label}"),
+                "Saved web pages, images and compiled scripts kept to load sites faster.",
+                "Rebuilt as you browse. Bookmarks, passwords, cookies and history stay untouched.",
+            );
             item.blocked.clone_from(&blocked);
             items.push(item);
         }

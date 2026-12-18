@@ -30,7 +30,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
             (idle >= ctx.min_idle).then(|| {
                 let days = idle.as_secs() / 86_400;
                 let label = tilde(&artifact, &ctx.home);
-                Item::new(Category::Dev, label, artifact, Action::Remove).with_detail(format!("idle {days}d"))
+                let kind = artifact.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let (what, why, comes_back) = describe(kind, days);
+                Item::new(Category::Dev, label, artifact, Action::Remove)
+                    .with_detail(format!("idle {days}d"))
+                    .with_explain(what, why, comes_back)
             })
         })
         .collect()
@@ -89,4 +93,21 @@ fn idle_for(project: &Path, artifact: &Path) -> Option<Duration> {
     ages.extend(age(project)); // a file created or deleted at the project root
     ages.extend(age(artifact)); // a build that added or removed top-level artifact entries
     ages.into_iter().min()
+}
+
+fn describe(artifact: &str, days: u64) -> (&'static str, String, &'static str) {
+    let (what, comes_back) = match artifact {
+        "target" => ("Rust build output (target/)", "Rebuilt on the next `cargo build`. Your source code is untouched."),
+        "node_modules" => (
+            "JavaScript dependencies (node_modules)",
+            "Reinstalled on the next package install (`npm`/`pnpm`/`bun`/`yarn`). Your source code is untouched.",
+        ),
+        ".next" => ("Next.js build cache (.next)", "Rebuilt on the next `next dev` or `next build`. Your source code is untouched."),
+        ".nuxt" => ("Nuxt build cache (.nuxt)", "Rebuilt on the next Nuxt build. Your source code is untouched."),
+        ".svelte-kit" => ("SvelteKit build cache (.svelte-kit)", "Rebuilt on the next SvelteKit build. Your source code is untouched."),
+        ".turbo" => ("Turborepo build cache (.turbo)", "Rebuilt on the next Turbo build. Your source code is untouched."),
+        _ => ("Old project build files", "Rebuilt on the next project build. Your source code is untouched."),
+    };
+    let why = format!("Generated while building this project; untouched for {days} days.");
+    (what, why, comes_back)
 }

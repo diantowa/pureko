@@ -336,45 +336,28 @@ pub fn print(query: &str, who: &Who, traces: &[Trace], home: &Path) {
 }
 
 pub fn print_json(query: &str, who: &Who, traces: &[Trace]) {
-    let list = |v: &[String]| v.iter().map(|s| json(s)).collect::<Vec<_>>().join(",");
+    let list = |v: &[String]| v.iter().map(|s| crate::json::string(s)).collect::<Vec<_>>().join(",");
     let rows: Vec<String> = traces
         .iter()
         .map(|t| {
-            let opt = |o: Option<&str>| o.map_or_else(|| "null".to_string(), json);
             format!(
                 "{{\"target\":{},\"kind\":{},\"bytes\":{},\"removable\":{},\"blocked\":{},\"risk\":{}}}",
-                json(&t.target),
-                json(t.kind),
+                crate::json::string(&t.target),
+                crate::json::string(t.kind),
                 t.bytes,
                 t.blocked.is_none(),
-                opt(t.blocked.as_deref()),
-                opt(t.risk)
+                crate::json::opt_string(t.blocked.as_deref()),
+                crate::json::opt_string(t.risk)
             )
         })
         .collect();
     println!(
         "{{\"query\":{},\"bundle_ids\":[{}],\"apps\":[{}],\"found\":[{}]}}",
-        json(query),
+        crate::json::string(query),
         list(&who.ids),
         list(&who.apps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()),
         rows.join(",")
     );
-}
-
-fn json(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// `~/x` → `/Users/you/x`; the shell doesn't expand it inside quotes, agents quote paths.
@@ -496,7 +479,7 @@ pub fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::{Who, json, names_it, plan};
+    use super::{Who, names_it, plan};
     use crate::guard::Guard;
     use crate::model::Action;
     use crate::testing::TempHome;
@@ -529,7 +512,7 @@ mod tests {
 
     #[test]
     fn json_escapes_what_a_terminal_would_run() {
-        assert_eq!(json("a\"b\\c\nd\u{1b}[2J"), "\"a\\\"b\\\\c\\nd\\u001b[2J\"");
+        assert_eq!(crate::json::string("a\"b\\c\nd\u{1b}[2J"), "\"a\\\"b\\\\c\\nd\\u001b[2J\"");
     }
 
     fn targets(list: &[String]) -> Vec<String> {

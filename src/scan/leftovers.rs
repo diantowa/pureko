@@ -99,7 +99,13 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
             if mine.owns(&entry) || !fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
                 continue;
             }
-            items.push(Item::new(Category::Leftovers, format!("{label} · {kind}"), path, Action::Remove).with_detail(id.clone()));
+            items.push(
+                Item::new(Category::Leftovers, format!("{label} · {kind}"), path, Action::Remove).with_detail(id.clone()).with_explain(
+                    format!("Leftover {kind} of uninstalled app {label}"),
+                    format!("Still kept in your home folder under `{id}`, though {label} is no longer installed."),
+                    "Gone if deleted; the app starts fresh if you reinstall it.",
+                ),
+            );
         }
     }
     // Cookies or a saved password in there: installing the app again means signing in again.

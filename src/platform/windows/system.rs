@@ -42,15 +42,26 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     if let Some(temp) = &ctx.user_dir {
         for (name, path) in children(temp) {
             let Some(age) = age(&path).filter(|a| *a >= TEMP_MIN_AGE) else { continue };
-            let item = Item::new(Category::System, format!("temp · {name}"), path, Action::Remove);
-            items.push(item.with_detail(format!("{}d old", age.as_secs() / 86_400)));
+            let days = age.as_secs() / 86_400;
+            let item = Item::new(Category::System, format!("temp · {name}"), path, Action::Remove)
+                .with_detail(format!("{days}d old"))
+                .with_explain(
+                    format!("Stale temporary file or folder ({name})"),
+                    format!("Left in your temp folder and untouched for {days} days."),
+                    "Recreated automatically if a program ever needs it again.",
+                );
+            items.push(item);
         }
     }
 
     for (label, rel) in LEFTOVERS {
         let path = ctx.home.join(rel);
         if is_real_dir(&path) {
-            items.push(Item::new(Category::System, *label, path, Action::Empty).with_detail(format!(r"~\{rel}")));
+            items.push(Item::new(Category::System, *label, path, Action::Empty).with_detail(format!(r"~\{rel}")).with_explain(
+                *label,
+                "System or driver temporary files, crash reports or compiled shader caches.",
+                "Recreated automatically by Windows or your drivers when needed.",
+            ));
         }
     }
     squirrel_old_versions(ctx, &mut items);
@@ -75,8 +86,14 @@ fn squirrel_old_versions(ctx: &Ctx, items: &mut Vec<Item>) {
         versions.sort();
         for (age, name, path) in versions.into_iter().skip(1) {
             if age >= OLD_VERSION_MIN_AGE {
-                let item = Item::new(Category::System, format!("old version · {app} {name}"), path, Action::Remove);
-                items.push(item.with_detail(format!(r"~\AppData\Local\{app}")));
+                let item = Item::new(Category::System, format!("old version · {app} {name}"), path, Action::Remove)
+                    .with_detail(format!(r"~\AppData\Local\{app}"))
+                    .with_explain(
+                        format!("Old Squirrel version of {app} ({name})"),
+                        format!("Left behind after {app} updated itself; the newest version stays."),
+                        "Not needed; your current app version is untouched.",
+                    );
+                items.push(item);
             }
         }
     }
@@ -91,8 +108,14 @@ fn scoop_old_versions(ctx: &Ctx, items: &mut Vec<Item>) {
         // `children` leaves out links, so `current` itself is not listed.
         for (version, path) in children(&dir) {
             if OsStr::new(&version) != in_use && is_real_dir(&path) {
-                let item = Item::new(Category::System, format!("old version · {app} {version}"), path, Action::Remove);
-                items.push(item.with_detail(format!(r"~\scoop\apps\{app}")));
+                let item = Item::new(Category::System, format!("old version · {app} {version}"), path, Action::Remove)
+                    .with_detail(format!(r"~\scoop\apps\{app}"))
+                    .with_explain(
+                        format!("Old Scoop version of {app} ({version})"),
+                        format!("Left behind after Scoop updated {app}; the active `current` version stays."),
+                        "Not needed; your active version is untouched.",
+                    );
+                items.push(item);
             }
         }
     }
@@ -110,5 +133,9 @@ pub fn recycle_bin(_ctx: &Ctx) -> Vec<Item> {
         program: "powershell",
         args: &["-NoProfile", "-NonInteractive", "-Command", "Clear-RecycleBin -Force -ErrorAction Stop"],
     };
-    vec![Item::new(Category::Trash, "Recycle Bin", path, empty).with_detail("every drive")]
+    vec![Item::new(Category::Trash, "Recycle Bin", path, empty).with_detail("every drive").with_explain(
+        "Files in the Recycle Bin",
+        "Items you already deleted and sent to the Recycle Bin across your drives.",
+        "Gone for good once emptied (cannot be undone).",
+    )]
 }

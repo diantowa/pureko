@@ -43,7 +43,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                 .and_then(|t| t.elapsed().ok())
                 .map_or_else(|| name.clone(), |d| format!("{}d old", d.as_secs() / 86_400));
             // Age goes in the label: the detail column is taken by the reason when blocked.
-            let mut item = Item::new(Category::Browser, format!("{app} · {age}"), entry.path(), Action::Remove);
+            let mut item = Item::new(Category::Browser, format!("{app} · {age}"), entry.path(), Action::Remove).with_explain(
+                format!("Old update copy of {app}"),
+                "Chromium browsers leave behind code-signing copies after updates and often fail to delete them.",
+                "Not needed; your current browser installation and profile are untouched.",
+            );
             item.approx = true;
             item.blocked.clone_from(&blocked);
             items.push(item);

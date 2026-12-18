@@ -31,7 +31,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     for rel in APP_LOGS {
         let logs = ctx.home.join(rel);
         if logs.is_dir() {
-            items.push(Item::new(Category::App, "Logs", logs, Action::Logs).with_detail(home_rel(rel)));
+            items.push(Item::new(Category::App, "Logs", logs, Action::Logs).with_detail(home_rel(rel)).with_explain(
+                "App diagnostic logs",
+                format!("Log files apps write in {}.", home_rel(rel)),
+                "Apps start fresh logs as needed; logs written in the last 10 minutes are emptied in place so running apps keep working.",
+            ));
         }
     }
 
@@ -44,7 +48,22 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                 if is_real_dir(&path) {
                     // A running app writes its current log: emptied, never removed as a whole.
                     let action = if *cache == "logs" { Action::Logs } else { Action::Remove };
-                    let mut item = Item::new(Category::App, format!("{app} · {cache}"), path, action).with_detail(data);
+                    let (what, why, comes_back) = if *cache == "logs" {
+                        (
+                            format!("Log files written by {app}"),
+                            format!("Diagnostic logs kept inside {app}'s data folder."),
+                            "The app starts fresh logs as needed; recent logs are emptied in place.",
+                        )
+                    } else {
+                        (
+                            format!("{cache} cache for {app}"),
+                            format!("Disposable Chromium/Electron cache kept inside {app}'s data folder."),
+                            "Rebuilt automatically the next time the app runs. Your app data and sign-ins are untouched.",
+                        )
+                    };
+                    let mut item = Item::new(Category::App, format!("{app} · {cache}"), path, action)
+                        .with_detail(data)
+                        .with_explain(what, why, comes_back);
                     item.blocked = open.clone();
                     items.push(item);
                 }
@@ -63,7 +82,8 @@ fn app_cache(ctx: &Ctx, running: &Running, rel: &str, name: String, path: PathBu
     let blocked = runs_from(ctx.procs.as_deref(), &path).or_else(|| running.holds(&name));
     let profile = login::look(&path);
     if !profile.signed_in {
-        let mut item = Item::new(Category::App, name, path, Action::Remove).with_detail(home_rel(rel));
+        let (what, why, comes_back) = describe_cache(&name, rel);
+        let mut item = Item::new(Category::App, name, path, Action::Remove).with_detail(home_rel(rel)).with_explain(what, why, comes_back);
         item.blocked = blocked;
         return vec![item];
     }
@@ -74,11 +94,33 @@ fn app_cache(ctx: &Ctx, running: &Running, rel: &str, name: String, path: PathBu
         .into_iter()
         .map(|cache| {
             let inside = cache.strip_prefix(&path).unwrap_or(&cache).display().to_string();
-            let mut item = Item::new(Category::App, format!("{name} · {inside}"), cache, Action::Remove).with_detail("sign-in kept");
+            let mut item =
+                Item::new(Category::App, format!("{name} · {inside}"), cache, Action::Remove).with_detail("sign-in kept").with_explain(
+                    format!("Browser cache ({inside}) inside {name}'s profile"),
+                    format!("Cached web pages, scripts and shaders kept inside {name}'s browser profile."),
+                    "Rebuilt as pages load. Cookies, saved logins and site storage next to it are kept untouched.",
+                );
             item.blocked = blocked.clone();
             item
         })
         .collect()
+}
+
+fn describe_cache(name: &str, rel: &str) -> (String, String, &'static str) {
+    let lower = name.to_ascii_lowercase();
+    if let Some(prefix) = lower.strip_suffix("-updater").or_else(|| lower.strip_suffix("_updater")).filter(|s| !s.is_empty()) {
+        let app = name.get(..prefix.len()).unwrap_or(name);
+        return (
+            format!("Downloaded update files for {app}"),
+            format!("Staged by {app}'s auto-updater in {} while checking for or installing updates.", home_rel(rel)),
+            "Downloaded again automatically the next time the app checks for updates.",
+        );
+    }
+    (
+        format!("Cache folder for {name}"),
+        format!("Temporary data {name} keeps in {} to start and load faster.", home_rel(rel)),
+        "Rebuilt automatically the next time the app runs.",
+    )
 }
 
 /// Why a browser profile must wait: a running browser was started with it.

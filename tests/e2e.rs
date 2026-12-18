@@ -27,8 +27,8 @@ fn age(path: &Path, days: u64) {
     File::open(path).unwrap().set_modified(then).unwrap();
 }
 
-fn fresh_home() -> PathBuf {
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e-home");
+fn fresh_home(name: &str) -> PathBuf {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     if home.exists() {
         fs::remove_dir_all(&home).unwrap();
     }
@@ -38,7 +38,7 @@ fn fresh_home() -> PathBuf {
 
 #[test]
 fn yes_cleans_only_what_comes_back() {
-    let home = fresh_home();
+    let home = fresh_home("e2e-home");
     let no_tools = home.join("empty-bin");
     fs::create_dir_all(&no_tools).unwrap();
 
@@ -66,7 +66,7 @@ fn yes_cleans_only_what_comes_back() {
     fill(&notes, 1024);
     let key = home.join(".ssh/id_ed25519");
     fill(&key, 400);
-    let installer = home.join("Downloads/setup.dmg");
+    let installer = home.join("Downloads/setup.iso");
     fill(&installer, 2 * MB);
 
     let out = Command::new(env!("CARGO_BIN_EXE_pureko"))
@@ -87,5 +87,70 @@ fn yes_cleans_only_what_comes_back() {
     }
     for kept in [&cookies, &new_target, &notes, &key, &installer] {
         assert!(kept.exists(), "{} should stay:\n{report}", kept.display());
+    }
+}
+
+#[test]
+fn json_preview_explains_every_item_and_deletes_nothing() {
+    let home = fresh_home("e2e-json");
+    let no_tools = home.join("empty-bin");
+    fs::create_dir_all(&no_tools).unwrap();
+
+    let updater = home.join(".cache/wonder-client-updater/update.zip");
+    fill(&updater, 21 * MB);
+    let profile = home.join(".cache/example-mcp/chrome-profile/Default");
+    let profile_cache = profile.join("Cache/Cache_Data/data_1");
+    fill(&profile_cache, 21 * MB);
+    let cookies = profile.join("Cookies");
+    fill(&cookies, 64 * 1024);
+    let old_target = home.join("code/old/target/debug/old");
+    fill(&old_target, 2 * MB);
+    fs::write(home.join("code/old/Cargo.toml"), "[package]\nname = \"old\"\n").unwrap();
+    age(&home.join("code/old/target"), 30);
+    age(&home.join("code/old"), 30);
+    let installer = home.join("Downloads/setup.iso");
+    fill(&installer, 2 * MB);
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pureko"))
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &no_tools)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // Full preview JSON (only HOME-scoped categories).
+    let out = run(&["-n", "--json", "--only", "dev,cache,app,installers"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "json preview failed:\n{stdout}\n{stderr}");
+    assert!(stdout.trim_start().starts_with("{\"schema\":1,"), "not a JSON object:\n{stdout}");
+    assert!(stdout.trim_end().ends_with('}'), "truncated JSON:\n{stdout}");
+    assert!(stdout.contains("\"what\":\"Downloaded update files for wonder-client\""), "updater not explained:\n{stdout}");
+    assert!(stdout.contains("\"what\":\"Rust build output (target/)\""), "target not explained:\n{stdout}");
+    assert!(stdout.contains("Cookies, saved logins and site storage next to it are kept untouched."), "profile not explained:\n{stdout}");
+    assert!(stdout.contains("\"tier\":3,\"risk\":\"yours\",\"preselected\":false"), "installer tier missing:\n{stdout}");
+    assert!(stdout.contains("\"preselected_count\":3"), "wrong preselected count:\n{stdout}");
+    assert!(stdout.contains("\"pick_yourself_count\":1"), "wrong pick_yourself count:\n{stdout}");
+
+    // `pureko dev -n --json` returns only dev items.
+    let dev_out = run(&["dev", "-n", "--json"]);
+    let dev_stdout = String::from_utf8_lossy(&dev_out.stdout);
+    assert!(dev_out.status.success(), "dev json failed:\n{dev_stdout}");
+    assert!(dev_stdout.contains("\"category\":\"dev\""));
+    assert!(!dev_stdout.contains("\"category\":\"app\""));
+
+    // `--json --yes` and unsupported subcommands fail cleanly.
+    assert!(!run(&["junk", "--json", "--yes"]).status.success());
+    assert!(!run(&["trash", "~/.cache/wonder-client-updater", "--json"]).status.success());
+
+    // Nothing was deleted.
+    for path in [&updater, &profile_cache, &cookies, &old_target, &installer] {
+        assert!(path.exists(), "{} should not be deleted by --json", path.display());
     }
 }

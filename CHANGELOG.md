@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `--json` on scan previews (`pureko -n --json`, `pureko dev -n --json`, `pureko junk -n --json`):
+  outputs one JSON object with totals, fast-growth anomalies (`grown`), and per-item explanations
+  (`what`, `why`, `comes_back`, `tier`, `risk`, `loses`, `blocked`, `preselected`) so scripts and
+  AI agents do not have to guess what a folder name means. The built-in agent skill now reads
+  `--json` and explains findings in plain language grouped by risk tier.
 - Sign-ins are safe. A cache folder that holds a browser profile (the Chrome an agent drives
   through `chrome-devtools-mcp`, an Electron app) used to go whole, cookies and saved logins
   included; now only its cache subfolders go. Leftovers that hold a sign-in say you will have to

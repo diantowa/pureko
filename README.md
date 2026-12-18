@@ -300,6 +300,7 @@ Not cleaned on purpose:
 | Option | Does |
 |---|---|
 | `-n`, `--dry-run` | list what would go, delete nothing |
+| `--json` | one JSON object per preview (`pureko`, `dev`, `junk`, `trace`), with per-item explanations and risk tiers |
 | `-y`, `--yes` | no questions: clean what is selected by default |
 | `-o`, `--only <CAT,...>` | only these [categories](#what-it-cleans) |
 | `-r`, `--root <DIR>` | look for projects only here (repeatable; default: your home folder) |
@@ -308,6 +309,7 @@ Not cleaned on purpose:
 
 ```sh
 pureko junk -n              # what Caches would free, deleting nothing
+pureko junk -n --json       # the same as JSON: what each item is, why it is there, its risk tier
 pureko junk -y -j 4         # clean caches and leftovers, 4 at a time, no questions
 pureko dev --root ~/src     # look for projects only in ~/src
 pureko dev --min-idle 30    # only projects idle for 30 days
@@ -317,9 +319,13 @@ pureko dev --min-idle 30    # only projects idle for 30 days
 
 ## For scripts and AI agents
 
-Three commands work without a screen:
+Scan previews support `--json`, so scripts and AI agents get structured per-item facts (`what`,
+`why`, `comes_back`, `tier`, `risk`, `loses`, `blocked`, plus any fast-growing folders in `grown`)
+instead of guessing what a folder name means:
 
 ```sh
+pureko dev -n --json              # idle project build files, read only
+pureko junk -n --json             # caches, logs, leftovers, installers, read only
 pureko trace paperboat            # everything Paperboat keeps on this Mac, read only
 pureko trace paperboat --json     # the same, for a program to read
 pureko trash <target>...          # move to the Trash or Recycle Bin, undoable
@@ -360,10 +366,11 @@ says which log to cut from a terminal, or which program to quit.
 ### The agent skill
 
 The skill ([`skills/pureko/SKILL.md`](skills/pureko/SKILL.md), also built into the binary) teaches
-AI coding agents to preview first, show you the list, prefer the Trash and ask before anything
-risky. `pureko skill` puts it where Claude Code (`~/.claude/skills`), Codex (`~/.codex/skills`)
-and agents reading `~/.agents/skills` look for it, for the ones you have; the installers run it
-for you. A skill folder you linked there yourself is left as it is.
+AI coding agents to preview with `--json` first, translate findings into plain language grouped by
+risk tier, prefer the Trash and ask before anything risky. `pureko skill` puts it where Claude Code
+(`~/.claude/skills`), Codex (`~/.codex/skills`) and agents reading `~/.agents/skills` look for it,
+for the ones you have; the installers run it for you. A skill folder you linked there yourself is
+left as it is.
 
 ## Safety
 

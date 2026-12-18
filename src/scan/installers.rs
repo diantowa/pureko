@@ -14,8 +14,12 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         })
         .map(|(name, path)| {
             let days = age(&path).map_or(0, |a| a.as_secs() / 86_400);
+            let what = format!("Installer file ({name})");
+            let why = format!("Left in {} for {days} days after downloading an app.", crate::model::home_rel("Downloads"));
+            let comes_back = format!("Moved to the {} first; download again from the vendor if needed.", crate::platform::TEXT.trash);
             Item::new(Category::Installers, name, path, Action::Trash)
                 .with_detail(format!("{} · {days}d old", crate::model::home_rel("Downloads")))
+                .with_explain(what, why, comes_back)
         })
         .collect()
 }

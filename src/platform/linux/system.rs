@@ -20,7 +20,13 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
             if browser::owns(&rel) || !is_real_dir(&path) {
                 continue;
             }
-            items.push(Item::new(Category::System, format!("{kind} · {app}"), path, Action::Remove).with_detail(home_rel(&rel)));
+            items.push(
+                Item::new(Category::System, format!("{kind} · {app}"), path, Action::Remove).with_detail(home_rel(&rel)).with_explain(
+                    format!("{kind} app cache for {app}"),
+                    format!("Disposable cache kept inside {app}'s sandboxed {kind} folder."),
+                    "Rebuilt automatically the next time the app runs.",
+                ),
+            );
         }
     }
     // Errors of every program in an X session, written for as long as the session lasts, and
@@ -29,7 +35,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     for rel in [".xsession-errors", ".xsession-errors.old"] {
         let path = ctx.home.join(rel);
         if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-            items.push(Item::new(Category::System, "X session errors", path, Action::Logs).with_detail(home_rel(rel)));
+            items.push(Item::new(Category::System, "X session errors", path, Action::Logs).with_detail(home_rel(rel)).with_explain(
+                "X11 desktop session error log",
+                "Error output collected from graphical programs during your session.",
+                "Emptied in place; new errors continue to be logged normally.",
+            ));
         }
     }
     items

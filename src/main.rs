@@ -5,6 +5,7 @@ mod diy;
 mod growth;
 mod guard;
 mod history;
+mod json;
 mod logo;
 mod menu;
 mod model;
@@ -46,6 +47,10 @@ struct Cli {
     #[arg(short = 'n', long, global = true)]
     dry_run: bool,
 
+    /// One JSON object per preview (dev, junk, trace), for scripts and AI agents.
+    #[arg(long, conflicts_with = "yes", global = true)]
+    json: bool,
+
     /// Clean every item that is selected by default, without prompts.
     #[arg(short, long, conflicts_with = "dry_run", global = true)]
     yes: bool,
@@ -84,9 +89,6 @@ enum Cmd {
     Trace {
         /// An app name ("Zoom"), a bundle id (us.zoom.xos) or a path to an .app.
         query: String,
-        /// One JSON object, for scripts and AI agents.
-        #[arg(long)]
-        json: bool,
     },
     /// Move these to the Trash or Recycle Bin: paths, or targets from trace.
     Trash {
@@ -169,6 +171,9 @@ struct Env {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    if cli.json && !matches!(cli.cmd, None | Some(Cmd::Dev | Cmd::Junk | Cmd::Trace { .. })) {
+        anyhow::bail!("--json is only for previews (pureko, dev, junk) and trace");
+    }
     let home = platform::home()?;
     if let Some(Cmd::Skill { remove }) = &cli.cmd {
         return skill::run(&home, *remove);
@@ -179,7 +184,7 @@ fn run() -> Result<()> {
         Arc::new(scan::Ctx::new(home.clone(), roots, Duration::from_secs(cli.min_idle * 86_400), user_dir.clone(), platform::processes()));
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env = Env { cli, home, user_dir, ctx, interactive };
-    let screens = env.interactive && !env.cli.yes && !env.cli.dry_run;
+    let screens = env.interactive && !env.cli.yes && !env.cli.dry_run && !env.cli.json;
 
     let flow = match &env.cli.cmd {
         Some(Cmd::Dev) => env.clean(&env.categories(&DEV), None, false)?,
@@ -195,11 +200,11 @@ fn run() -> Result<()> {
             let start = platform::canonicalize(&start).with_context(|| format!("can't open {}", start.display()))?;
             env.diy(&start, false)?
         }
-        Some(Cmd::Trace { query, json }) => {
+        Some(Cmd::Trace { query }) => {
             no_apps_yet("trace")?;
             let who = trace::resolve(query, &env.home)?;
             let traces = trace::all(&who, &env.home, env.ctx.procs.as_deref());
-            if *json {
+            if env.cli.json {
                 trace::print_json(query, &who, &traces)
             } else {
                 trace::print(query, &who, &traces, &env.home)
@@ -294,7 +299,7 @@ impl Env {
                 &mut own
             }
         };
-        if self.interactive && !self.cli.yes && !self.cli.dry_run {
+        if self.interactive && !self.cli.yes && !self.cli.dry_run && !self.cli.json {
             return match ui::choose(stream, categories, self.free(), self.home.clone(), back)? {
                 Exit::Done(choice) => {
                     // Compared before cleaning: after it, what went is measured as empty.
@@ -311,12 +316,18 @@ impl Env {
             };
         }
 
-        status_line("scanning…");
+        if !self.cli.json {
+            status_line("scanning…");
+        }
         let mut items = stream.collect();
         let grown = growth::check(&self.home, stream.sizes());
         // Without a terminal sudo can't ask for a password, so these would only fail.
         for item in items.iter_mut().filter(|i| matches!(i.action, Action::AdminEmpty)) {
             item.blocked.get_or_insert_with(|| "needs sudo: run pureko in a terminal".to_string());
+        }
+        if self.cli.json {
+            println!("{}", json::scan_preview(&items, &grown, self.free(), &self.home));
+            return Ok(Flow::Finished);
         }
         clear_line();
         if items.is_empty() {

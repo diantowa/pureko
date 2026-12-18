@@ -36,7 +36,8 @@ fn specs(ctx: &Ctx) -> Vec<Item> {
                     item
                 }
             };
-            Some(item.with_detail(home_rel(spec.path)))
+            let (what, why, comes_back) = describe_spec(spec.label, spec.path);
+            Some(item.with_detail(home_rel(spec.path)).with_explain(what, why, comes_back))
         })
         .collect()
 }
@@ -58,7 +59,11 @@ fn npx(ctx: &Ctx) -> Vec<Item> {
                 .and_then(|json| package(&json))
                 .unwrap_or_else(|| (hash.clone(), String::new()));
             let label = format!("npx · {package} {version}").trim_end().to_string();
-            let mut item = Item::new(Category::Cache, label, path, Action::Remove).with_detail(home_rel(NPX));
+            let mut item = Item::new(Category::Cache, label, path, Action::Remove).with_detail(home_rel(NPX)).with_explain(
+                format!("Temporary npx package ({package})"),
+                "Downloaded when you or an AI agent ran this package via npx.",
+                "Re-downloaded automatically the next time npx runs it.",
+            );
             item.blocked = match &running {
                 None => Some("can't tell whether it runs".into()),
                 Some(lines) => lines.iter().any(|l| runs(l, &hash, &package)).then(|| format!("{package} is running: stop it first")),
@@ -113,7 +118,12 @@ fn docker(ctx: &Ctx) -> Option<Item> {
     }
     let bytes = String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("Build Cache\t")).and_then(docker_size)?;
     let prune = Action::Run { program: "docker", args: &["builder", "prune", "--force"] };
-    let mut item = Item::new(Category::Cache, "Docker build cache", ctx.home.join(".docker"), prune).with_detail("docker builder prune");
+    let mut item =
+        Item::new(Category::Cache, "Docker build cache", ctx.home.join(".docker"), prune).with_detail("docker builder prune").with_explain(
+            "Docker image build cache",
+            "Cached build layers Docker keeps to speed up future image builds.",
+            "Rebuilt on the next `docker build`. Images, containers and volumes are untouched.",
+        );
     item.bytes = bytes;
     (bytes > 0).then_some(item)
 }
@@ -147,6 +157,35 @@ fn health(t: &Tool) -> Option<String> {
         .status()
         .is_ok_and(|s| s.success());
     (!ok).then(|| format!("{} is broken: reinstall it", t.program))
+}
+
+fn describe_spec(label: &'static str, rel: &str) -> (String, String, &'static str) {
+    if label.starts_with("pnpm store") {
+        return (
+            "Unreferenced packages in the pnpm store".to_string(),
+            "Packages left in the shared pnpm store that no project on disk links to anymore.".to_string(),
+            "Re-downloaded if a future project needs them; existing projects are untouched.",
+        );
+    }
+    if label.contains("unfinished installs") {
+        return (
+            "Unfinished rustup toolchain downloads".to_string(),
+            "Temporary files left behind by interrupted or completed rustup installs.".to_string(),
+            "Not needed; rustup starts fresh if you install a toolchain.",
+        );
+    }
+    if label == "Go build cache" {
+        return (
+            "Go compiled build cache".to_string(),
+            "Compiled Go packages kept so future builds and tests finish faster.".to_string(),
+            "Rebuilt automatically on the next `go build` or `go test`.",
+        );
+    }
+    (
+        format!("{label} (package-manager cache)"),
+        format!("Downloaded packages or files kept in {} so repeat installs are faster.", home_rel(rel)),
+        "Re-downloaded automatically the next time a project needs them.",
+    )
 }
 
 #[cfg(test)]

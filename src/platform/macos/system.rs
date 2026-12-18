@@ -34,22 +34,37 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
                 continue;
             }
             let Some(age) = age(&path).filter(|a| *a >= TEMP_MIN_AGE) else { continue };
-            let item = Item::new(Category::System, format!("temp · {name}"), path, Action::Remove);
-            items.push(item.with_detail(format!("{}d old", age.as_secs() / 86_400)));
+            let days = age.as_secs() / 86_400;
+            let item = Item::new(Category::System, format!("temp · {name}"), path, Action::Remove)
+                .with_detail(format!("{days}d old"))
+                .with_explain(
+                    format!("Stale temporary file or folder ({name})"),
+                    format!("Left in your per-user temp folder and untouched for {days} days."),
+                    "Recreated automatically if a program ever needs it again.",
+                );
+            items.push(item);
         }
     }
 
     for (label, rel) in XCODE {
         let path = ctx.home.join(rel);
         if is_real_dir(&path) {
-            items.push(Item::new(Category::System, *label, path, Action::Empty).with_detail(crate::model::home_rel(rel)));
+            items.push(Item::new(Category::System, *label, path, Action::Empty).with_detail(crate::model::home_rel(rel)).with_explain(
+                format!("{label} (Xcode build or simulator data)"),
+                "Intermediate build indexes, device symbols or simulator caches kept by Xcode.",
+                "Rebuilt or re-downloaded by Xcode the next time you build or connect a device.",
+            ));
         }
     }
 
     for (label, abs) in ADMIN {
         let path = PathBuf::from(abs);
         if is_real_dir(&path) {
-            items.push(Item::new(Category::System, *label, path, Action::AdminEmpty).with_detail("asks for your password"));
+            items.push(Item::new(Category::System, *label, path, Action::AdminEmpty).with_detail("asks for your password").with_explain(
+                *label,
+                "Crash or diagnostic reports macOS saved after apps crashed or slowed down (root-owned).",
+                "Not needed; macOS writes new ones if something crashes later.",
+            ));
         }
     }
     items
