@@ -198,8 +198,9 @@ hard links). The real result is the `Free space A → B` line printed at the end
 
 A program gone wrong can write gigabytes of logs in a day. pureko looks out for that in two ways.
 
-**Every scan** remembers how big each cache and log folder was, and tells you when one grew by a
-gigabyte or more, at a gigabyte a day or faster, since the last scan:
+**Every scan** remembers how big each app cache, log and temp folder was, and tells you when one
+grew by a gigabyte or more, at a gigabyte a day or faster, since the last scan (download caches
+are left out: `brew upgrade` adds gigabytes in a minute, and that is you, not a runaway):
 
 ```
 Grew fast since the last run:
@@ -242,8 +243,19 @@ Pick some categories with `--only`, for example `pureko junk --only cache,trash`
 Tools that own a cache clean it themselves (`pnpm store prune`, `uv cache clean`, `go clean`,
 `docker builder prune`), so their locks are respected. Docker's images, containers and volumes are
 left alone: they can hold work. An `npx` package, an old extension or a server build that a program
-still runs from waits until it stops. Installers and leftovers are never preselected: they are
-your files.
+still runs from waits until it stops, and so does the cache folder of an app that is open
+(`~/Library/Caches/net.imput.helium` while Helium runs).
+
+What comes back by itself is preselected; nothing else is, and `--yes` never takes it:
+
+- Installers are your files: what you pick goes to the Trash (Recycle Bin on Windows), not straight
+  out.
+- Leftovers cost you the settings of an app you might install again, and the list says so. One that
+  holds a sign-in (cookies, saved logins, local storage) says you will have to sign in again.
+- A cache folder with a browser profile inside (an agent's Chrome, an Electron app) is never taken
+  whole: only its cache subfolders go, and the cookies and logins next to them stay.
+- The extensions folder of an editor you deleted shows up once, under leftovers, not again as old
+  extensions.
 
 Logs a program wrote to in the last 10 minutes are cut to nothing rather than deleted: the program
 keeps its file open, the space comes back now, and it goes on logging. Older logs are deleted.
@@ -399,7 +411,7 @@ Found a way around any of this? See [SECURITY.md](SECURITY.md).
 | Agent skill | `~/.claude/skills/pureko`, `~/.codex/skills/pureko`, `~/.agents/skills/pureko` | the same | the same, under `~\` |
 
 When the record grows large it moves to `history.1.log` next to it and a new one starts.
-`sizes.tsv` holds one line per cache and log folder (when it was measured, its size, its path), so
+`sizes.tsv` holds one line per app cache, log and temp folder (when it was measured, its size, its path), so
 the next scan can tell what grew fast. Folders not seen for 30 days drop out. Like everything
 pureko knows, it never leaves your machine.
 

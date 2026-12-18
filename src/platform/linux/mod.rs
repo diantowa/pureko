@@ -398,7 +398,7 @@ pub const TEXT: Text = Text {
     trash_about: "Files you already moved to the Trash (~/.local/share/Trash). Emptying it deletes them \
                   for good.",
     installers: ".deb, .rpm, .run and .iso files in Downloads. Once an app is installed its installer is \
-                 no longer needed, but these are your files: pureko never selects them for you.",
+                 no longer needed, but these are your files: pureko never selects them for you, and what you pick goes to the Trash.",
     examples: "\
 Examples:
   pureko                 start here: pick what to free up

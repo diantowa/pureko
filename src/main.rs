@@ -175,13 +175,8 @@ fn run() -> Result<()> {
     }
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
     let user_dir = platform::user_dir();
-    let ctx = Arc::new(scan::Ctx {
-        home: home.clone(),
-        roots,
-        min_idle: Duration::from_secs(cli.min_idle * 86_400),
-        user_dir: user_dir.clone(),
-        procs: platform::processes(),
-    });
+    let ctx =
+        Arc::new(scan::Ctx::new(home.clone(), roots, Duration::from_secs(cli.min_idle * 86_400), user_dir.clone(), platform::processes()));
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env = Env { cli, home, user_dir, ctx, interactive };
     let screens = env.interactive && !env.cli.yes && !env.cli.dry_run;
@@ -338,7 +333,7 @@ impl Env {
             }
             return Ok(Flow::Finished);
         }
-        let (clean, rest): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| i.blocked.is_none() && i.category.preselect());
+        let (clean, rest): (Vec<Item>, Vec<Item>) = items.into_iter().partition(Item::preselected);
         let waiting: Vec<Item> = rest.into_iter().filter(|i| i.blocked.is_some()).collect();
         self.execute(clean, &waiting)?;
         Ok(Flow::Finished)
@@ -460,6 +455,13 @@ impl Env {
                 }
                 _ => println!("Cleaned {done}/{count} items."),
             }
+            // Your own files (installers) went to the Trash with the rest: not freed yet.
+            let trashed: Vec<&Item> = chosen.iter().filter(|i| matches!(i.action, Action::Trash)).collect();
+            if !trashed.is_empty() {
+                let bytes: u64 = trashed.iter().map(|i| i.bytes).sum();
+                let trash = platform::TEXT.trash;
+                println!("{} of them ({}) went to the {trash}: that space comes back when you empty it.", trashed.len(), human(bytes));
+            }
         }
         print_waiting(waiting);
         if failures > 0 {
@@ -487,7 +489,7 @@ fn print_preview(items: &[Item]) {
         }
         println!("{item}");
     }
-    let (auto, picked): (Vec<&Item>, Vec<&Item>) = items.iter().filter(|i| i.blocked.is_none()).partition(|i| i.category.preselect());
+    let (auto, picked): (Vec<&Item>, Vec<&Item>) = items.iter().filter(|i| i.blocked.is_none()).partition(|i| i.preselected());
     let sum = |v: &[&Item]| human(v.iter().map(|i| i.bytes).sum());
     match picked.is_empty() {
         true => println!("\nTotal: up to {}", sum(&auto)),

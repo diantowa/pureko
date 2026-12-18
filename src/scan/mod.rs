@@ -6,6 +6,7 @@ mod cache;
 mod dev;
 mod installers;
 mod leftovers;
+mod login;
 mod tools;
 
 pub use tools::agent_log_dirs;
@@ -19,7 +20,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub enum Found {
@@ -46,6 +47,14 @@ pub struct Ctx {
     pub user_dir: Option<PathBuf>,
     /// Executable paths of running processes; `None` if `ps` failed (then nothing is "idle").
     pub procs: Option<Vec<String>>,
+    /// Apps that are gone, asked for by two scanners and worked out once (see `leftovers`).
+    gone: OnceLock<Option<leftovers::Gone>>,
+}
+
+impl Ctx {
+    pub fn new(home: PathBuf, roots: Vec<PathBuf>, min_idle: Duration, user_dir: Option<PathBuf>, procs: Option<Vec<String>>) -> Self {
+        Self { home, roots, min_idle, user_dir, procs, gone: OnceLock::new() }
+    }
 }
 
 /// Starts one scanner thread per category and returns the stream of what they find. Every size
@@ -180,7 +189,7 @@ impl Stream {
 
     fn note(&mut self, found: &Found) {
         match found {
-            Found::Item(item) if item.blocked.is_none() && item.category.preselect() => {
+            Found::Item(item) if item.preselected() => {
                 self.items += 1;
                 self.bytes += item.bytes;
                 self.unknown |= item.unknown_size;

@@ -2,13 +2,24 @@
 
 ## Unreleased
 
+- Sign-ins are safe. A cache folder that holds a browser profile (the Chrome an agent drives
+  through `chrome-devtools-mcp`, an Electron app) used to go whole, cookies and saved logins
+  included; now only its cache subfolders go. Leftovers that hold a sign-in say you will have to
+  sign in again if you reinstall.
+- Only what comes back by itself is preselected, and `--yes` takes nothing else. Installers you
+  pick go to the Trash (Recycle Bin on Windows) instead of being deleted.
+- The cache folder of an app that is open waits until it quits (Helium's 2 GB
+  `net.imput.helium`, for one), like the browser caches already did.
+- The extensions of an editor you deleted are listed once, under leftovers, not twice.
+- An end-to-end test runs a real `--yes` clean in a made-up home folder on every CI run and checks
+  that sign-ins, keys, documents and installers are still there.
 - `pureko watch`: free space, the folders that grow and, on macOS and Linux, which program writes
   to them, every 10 seconds (`--every`) until Ctrl-C or for `--for` seconds. A log that grows by
   100 MB while you watch can be cut to nothing from the terminal. Space held by deleted files a
   program still has open is reported too.
-- Every scan remembers how big each cache and log folder was (`sizes.tsv`, next to
+- Every scan remembers how big each app cache, log and temp folder was (`sizes.tsv`, next to
   `history.log`, kept for 30 days) and says which grew by a gigabyte or more, at a gigabyte a day
-  or faster, since the last scan.
+  or faster, since the last scan. Download caches are left out: an upgrade fills them by design.
 - Logs written in the last 10 minutes are cut to nothing instead of deleted, so the program
   writing them gives the space back now and goes on logging.
 - New on every system: proto and rustup downloads, the packages `npx` ran (one at a time, and

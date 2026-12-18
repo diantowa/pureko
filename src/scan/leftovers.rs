@@ -7,8 +7,8 @@
 //! in the Applications folders, inside another app or among what runs right now. What else the
 //! app kept is then found the way `trace` finds it, by that id and the app's name.
 
-use super::Ctx;
-use crate::model::{Action, Category, Item};
+use super::{Ctx, login};
+use crate::model::{Action, Category, Item, Risk, SIGNED_OUT_ON_REINSTALL};
 use crate::platform::HAS_APPS;
 use crate::trace::{Who, library};
 use crate::uninstall::bundle_id;
@@ -68,11 +68,59 @@ const NESTED: [&str; 8] = [
     "Contents/Library/SystemExtensions",
 ];
 
+/// Apps that are gone but still keep something, worked out once per scan: the leftovers scanner
+/// lists what they keep, and the app scanner leaves those things to it.
+pub struct Gone {
+    /// Every app that is still here.
+    mine: Who,
+    /// The bundle ids of the apps that are gone, helpers folded into their app.
+    roots: Vec<String>,
+}
+
+impl Ctx {
+    /// What `Gone` found, worked out on first use. `None` where gone can't be told from
+    /// elsewhere (no Spotlight, no process list), and on systems without app bundles.
+    fn gone(&self) -> Option<&Gone> {
+        self.gone.get_or_init(|| find_gone(self)).as_ref()
+    }
+}
+
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
+    let Some(Gone { mine, roots }) = ctx.gone() else { return Vec::new() };
+    let mut items = Vec::new();
+    for id in roots {
+        let (label, names, extra) = describe(id, mine);
+        let who = Who::gone(vec![id.clone()], names);
+        let mut places = library(&who, &ctx.home);
+        places.extend(extra.iter().map(|(rel, kind)| (ctx.home.join(rel), *kind)));
+        for (path, kind) in places {
+            // Shared with an app that is still here, or not a real folder of its own: leave it.
+            let entry = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if mine.owns(&entry) || !fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
+                continue;
+            }
+            items.push(Item::new(Category::Leftovers, format!("{label} · {kind}"), path, Action::Remove).with_detail(id.clone()));
+        }
+    }
+    // Cookies or a saved password in there: installing the app again means signing in again.
+    items.par_iter_mut().filter(|item| login::signed_in(&item.path)).for_each(|item| item.risk = Risk::Costs(SIGNED_OUT_ON_REINSTALL));
+    items
+}
+
+/// Whether `path` is something an app that is gone keeps outside ~/Library
+/// (`~/.cursor/extensions`): listed whole with its leftovers, so nowhere else piece by piece.
+pub fn kept_by_gone(ctx: &Ctx, path: &Path) -> bool {
+    let Some(gone) = ctx.gone() else { return false };
+    KNOWN.iter().any(|(id, _, extra)| {
+        extra.iter().any(|(rel, _)| ctx.home.join(rel) == path) && gone.roots.iter().any(|root| root.eq_ignore_ascii_case(id))
+    })
+}
+
+fn find_gone(ctx: &Ctx) -> Option<Gone> {
     // Without the list of what runs, or without Spotlight (which also sees apps you keep or
     // build elsewhere), "gone" can't be told from "somewhere pureko doesn't look".
-    let (true, Some(procs)) = (HAS_APPS, ctx.procs.as_deref()) else { return Vec::new() };
-    let Some(installed) = installed(&ctx.home, procs) else { return Vec::new() };
+    let (true, Some(procs)) = (HAS_APPS, ctx.procs.as_deref()) else { return None };
+    let installed = installed(&ctx.home, procs)?;
     let mine = Who::gone(installed.ids, installed.names);
 
     let mut gone: Vec<String> = Vec::new();
@@ -90,24 +138,8 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     gone.sort_by_key(|id| id.to_ascii_lowercase());
     gone.dedup_by_key(|id| id.to_ascii_lowercase());
     // `com.foo.app.helper` goes with `com.foo.app`.
-    let roots: Vec<&String> = gone.iter().filter(|id| !gone.iter().any(|other| other != *id && is_under(id, other))).collect();
-
-    let mut items = Vec::new();
-    for id in roots {
-        let (label, names, extra) = describe(id, &mine);
-        let who = Who::gone(vec![id.clone()], names);
-        let mut places = library(&who, &ctx.home);
-        places.extend(extra.iter().map(|(rel, kind)| (ctx.home.join(rel), *kind)));
-        for (path, kind) in places {
-            // Shared with an app that is still here, or not a real folder of its own: leave it.
-            let entry = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if mine.owns(&entry) || !fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
-                continue;
-            }
-            items.push(Item::new(Category::Leftovers, format!("{label} · {kind}"), path, Action::Remove).with_detail(id.clone()));
-        }
-    }
-    items
+    let roots = gone.iter().filter(|id| !gone.iter().any(|other| other != *id && is_under(id, other))).cloned().collect();
+    Some(Gone { mine, roots })
 }
 
 /// What is installed: bundle ids (lowercase) and app names.

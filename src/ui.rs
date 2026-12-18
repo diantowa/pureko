@@ -129,7 +129,7 @@ impl Group {
     /// Keeps the list biggest-first while items stream in. Returns the index used.
     fn insert(&mut self, item: Item) -> usize {
         let at = self.items.partition_point(|i| i.bytes >= item.bytes);
-        let on = self.category.preselect() && item.blocked.is_none();
+        let on = item.preselected();
         self.items.insert(at, item);
         self.picked.insert(at, on);
         at
@@ -593,7 +593,7 @@ fn item_row(item: &Item, picked: bool) -> Row<'static> {
         (None, true) => ("●".green(), Style::new()),
         (None, false) => ("○".dark_gray(), Style::new()),
     };
-    let note = if item.blocked.is_some() { item.note().to_string().yellow() } else { item.note().to_string().dark_gray() };
+    let note = if item.blocked.is_some() { item.note().yellow() } else { item.note().dark_gray() };
     Row::new(vec![
         Cell::from(Line::from(vec!["    ".into(), check, format!(" {}", item.label).into()])),
         Cell::from(note),

@@ -2,7 +2,7 @@
 //! old builds of an editor's remote server, and the logs and recordings AI agents write. All in
 //! the home folder, in the same places on every system.
 
-use super::{Ctx, children, is_real_dir, json_pairs, runs_from};
+use super::{Ctx, children, is_real_dir, json_pairs, leftovers, runs_from};
 use crate::model::{Action, Category, Item, tilde};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ fn old_extensions(ctx: &Ctx, editor: &str, dir: &Path) -> Vec<Item> {
             _ => None,
         })
         .collect();
-    json_pairs(&obsolete)
+    let old: Vec<Item> = json_pairs(&obsolete)
         .into_iter()
         .filter(|(folder, value)| *value == "true" && !in_use.contains(folder) && is_plain_name(folder))
         .map(|(folder, _)| dir.join(folder))
@@ -57,7 +57,13 @@ fn old_extensions(ctx: &Ctx, editor: &str, dir: &Path) -> Vec<Item> {
             item.blocked = runs_from(ctx.procs.as_deref(), &path);
             item.with_detail("old version, replaced")
         })
-        .collect()
+        .collect();
+    // The editor itself is gone: all its extensions are a leftover, listed whole there. Asked
+    // only now, as finding out takes a Spotlight search.
+    if !old.is_empty() && leftovers::kept_by_gone(ctx, dir) {
+        return Vec::new();
+    }
+    old
 }
 
 /// Remote editing (SSH, WSL, containers) installs a server build per editor version and never

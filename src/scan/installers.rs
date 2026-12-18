@@ -1,4 +1,5 @@
-//! Installers left in Downloads, the kinds this system uses.
+//! Installers left in Downloads, the kinds this system uses. Your own files: they go to the
+//! Trash, never straight away.
 
 use super::{Ctx, age, children};
 use crate::model::{Action, Category, Item};
@@ -13,7 +14,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         })
         .map(|(name, path)| {
             let days = age(&path).map_or(0, |a| a.as_secs() / 86_400);
-            Item::new(Category::Installers, name, path, Action::Remove)
+            Item::new(Category::Installers, name, path, Action::Trash)
                 .with_detail(format!("{} · {days}d old", crate::model::home_rel("Downloads")))
         })
         .collect()

@@ -80,7 +80,15 @@ fn leftovers(home: &Path, bundle_id: &str, name: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// An app's bundle id, from its Info.plist: read as text when it is XML (nearly always), through
+/// `plutil` when it is binary or written in a way the quick read doesn't follow.
 pub fn bundle_id(app: &Path) -> Option<String> {
+    let plist = app.join("Contents/Info.plist");
+    if let Ok(text) = fs::read_to_string(&plist)
+        && let Some(id) = xml_bundle_id(&text)
+    {
+        return Some(id.to_string());
+    }
     let out = Command::new("/usr/bin/plutil")
         .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
         .arg(app.join("Contents/Info.plist"))
@@ -88,6 +96,16 @@ pub fn bundle_id(app: &Path) -> Option<String> {
         .ok()?;
     let id = String::from_utf8(out.stdout).ok()?.trim().to_string();
     (out.status.success() && !id.is_empty()).then_some(id)
+}
+
+/// `<key>CFBundleIdentifier</key> <string>com.foo.app</string>`. Anything but a plain id (an
+/// entity, a comment, a variable left unexpanded) is left to `plutil`.
+fn xml_bundle_id(text: &str) -> Option<&str> {
+    let (_, after) = text.split_once("<key>CFBundleIdentifier</key>")?;
+    let (id, _) = after.trim_start().strip_prefix("<string>")?.split_once("</string>")?;
+    let id = id.trim();
+    let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    plain.then_some(id)
 }
 
 /// Apps in /Applications and ~/Applications, Apple's own left out (macOS needs them).
@@ -358,5 +376,19 @@ fn leftover_note(app: &App) -> String {
     match app.leftovers.len() {
         0 => "no leftovers".to_string(),
         n => format!("+ {n} {} in Library", plural(n, "leftover")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::xml_bundle_id;
+
+    #[test]
+    fn reads_a_bundle_id_from_xml() {
+        let plist = "<dict>\n\t<key>CFBundleName</key>\n\t<string>Helium</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>net.imput.helium</string>\n</dict>";
+        assert_eq!(xml_bundle_id(plist), Some("net.imput.helium"));
+        assert_eq!(xml_bundle_id("<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>"), None);
+        assert_eq!(xml_bundle_id("<key>CFBundleIdentifier</key><string>a&amp;b</string>"), None);
+        assert_eq!(xml_bundle_id("bplist00"), None);
     }
 }

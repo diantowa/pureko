@@ -1,7 +1,8 @@
 //! Sizes from the last runs, kept next to history.log, so the next run can say what grew fast in
 //! between: a program writing logs every second fills a disk in days, and nobody looks until it is
-//! full. Only folders that grow on their own are followed (caches, logs, temp, browser copies);
-//! build files, the Trash, downloads and leftovers grow because you did something.
+//! full. Only folders that grow on their own are followed (app caches, logs, temp, browser
+//! copies); build files, the Trash, downloads and leftovers grow because you did something, and
+//! so do download caches: `brew upgrade` adds gigabytes in a minute, and that is no runaway.
 
 use crate::model::{Category, human, tilde};
 use std::collections::HashMap;
@@ -39,7 +40,7 @@ pub struct Grown {
 }
 
 pub fn tracked(category: Category) -> bool {
-    matches!(category, Category::Cache | Category::App | Category::System | Category::Browser)
+    matches!(category, Category::App | Category::System | Category::Browser)
 }
 
 /// Worth a line: grew by 1 GB or more, at 1 GB a day or faster. A cache filling up over a month,
@@ -187,6 +188,12 @@ mod tests {
         assert_eq!(grown.len(), 1);
         assert_eq!(grown[0].path, PathBuf::from("/logs"));
         assert_eq!(span(grown[0].secs), "6 h");
+    }
+
+    #[test]
+    fn download_caches_are_not_followed() {
+        assert!(!tracked(Category::Cache), "`brew upgrade` adding 3 GB is no runaway");
+        assert!(tracked(Category::App) && tracked(Category::System));
     }
 
     #[test]

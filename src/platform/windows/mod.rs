@@ -363,7 +363,7 @@ pub const TEXT: Text = Text {
     trash_about: "Files you already moved to the Recycle Bin, on every drive. Emptying it deletes them for \
                   good. The size shown counts the Windows drive only.",
     installers: ".exe, .msi, .msix and .iso files in Downloads. Once an app is installed its installer is no \
-                 longer needed, but these are your files: pureko never selects them for you.",
+                 longer needed, but these are your files: pureko never selects them for you, and what you pick goes to the Recycle Bin.",
     examples: "\
 Examples:
   pureko                 start here: pick what to free up

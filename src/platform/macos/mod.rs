@@ -306,7 +306,7 @@ pub const TEXT: Text = Text {
                   Access pureko can't see the size: System Settings → Privacy & Security → Full Disk Access → \
                   add your terminal app.",
     installers: ".dmg, .pkg and .iso files in Downloads. Once an app is installed its installer is no longer \
-                 needed, but these are your files: pureko never selects them for you.",
+                 needed, but these are your files: pureko never selects them for you, and what you pick goes to the Trash.",
     examples: "\
 Examples:
   pureko                 start here: pick what to free up

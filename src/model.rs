@@ -95,11 +95,33 @@ impl Category {
         }
     }
 
-    /// Selected when the screen opens. Installers are the user's own files, and leftovers may
-    /// hold what they made in an app: opt in.
-    pub fn preselect(self) -> bool {
-        !matches!(self, Self::Installers | Self::Leftovers)
+    /// What cleaning this category's items costs, unless a scanner says otherwise.
+    fn risk(self) -> Risk {
+        match self {
+            Self::Installers => Risk::Yours,
+            Self::Leftovers => Risk::Costs(LOST_ON_REINSTALL),
+            _ => Risk::Free,
+        }
     }
+}
+
+/// What a leftover of a deleted app costs: what you set up or saved in it.
+pub const LOST_ON_REINSTALL: &str = "settings lost if you reinstall";
+/// A leftover that holds a sign-in (cookies, saved passwords, a web app's session).
+pub const SIGNED_OUT_ON_REINSTALL: &str = "sign-in lost if you reinstall";
+
+/// What cleaning an item costs you. It decides what is selected for you: only what costs
+/// nothing, and only that is cleaned by `--yes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    /// Nothing: the app or tool makes it again by itself (caches, build files, logs), or you
+    /// already threw it away (the Trash).
+    Free,
+    /// Nothing you made, but you pay for it: signed out, settings or history gone. Shown with
+    /// what it costs, in a few words.
+    Costs(&'static str),
+    /// Your own files. Moved to the Trash, so they can still be put back.
+    Yours,
 }
 
 #[derive(Clone, Debug)]
@@ -140,6 +162,7 @@ pub struct Item {
     pub action: Action,
     /// Why this item must not be cleaned right now (shown, never selected).
     pub blocked: Option<String>,
+    pub risk: Risk,
 }
 
 impl Item {
@@ -154,7 +177,13 @@ impl Item {
             unknown_size: false,
             action,
             blocked: None,
+            risk: category.risk(),
         }
+    }
+
+    /// Selected when the screen opens, and cleaned by `--yes`: costs nothing and nothing stops it.
+    pub fn preselected(&self) -> bool {
+        self.blocked.is_none() && self.risk == Risk::Free
     }
 
     pub fn size(&self) -> String {
@@ -170,9 +199,14 @@ impl Item {
         self
     }
 
-    /// What the second column shows.
-    pub fn note(&self) -> &str {
-        self.blocked.as_deref().unwrap_or(&self.detail)
+    /// What the second column shows: why it waits, else what it costs and the detail.
+    pub fn note(&self) -> String {
+        match (&self.blocked, self.risk) {
+            (Some(why), _) => why.clone(),
+            (None, Risk::Costs(cost)) if self.detail.is_empty() => cost.to_string(),
+            (None, Risk::Costs(cost)) => format!("{cost} · {}", self.detail),
+            (None, _) => self.detail.clone(),
+        }
     }
 }
 

@@ -28,10 +28,10 @@ user wants to browse and pick, tell them to type `! pureko`.
 | `dev` | `target/`, `node_modules`, `.next`, `.svelte-kit`, `.turbo`, `.nuxt` of projects idle ≥ `--min-idle` days (default 14) under `--root` (default: the whole home folder) | next build / install |
 | `cache` | bun, npm, pnpm (`store prune`), Yarn, uv, pip, Cargo registry/git, Go mod/build, Homebrew, proto and rustup downloads; one item per package `npx` ran (waits while an agent runs it as an MCP server); Docker's build cache (`docker builder prune`, only while Docker runs) | re-downloaded on demand |
 | `browser` | `…/X/<bundle-id>.code_sign_clone/*` left by Chrome, Helium, Brave, Edge, Chromium, ego lite | nothing to restore; skipped while that browser runs |
-| `app` | `~/Library/Caches/*` (non-Apple), `~/.cache/*`, `~/Library/Logs`, Electron cache folders in Application Support, editor extensions a newer version replaced, old remote server builds, agents' logs (`~/.gemini`, `~/.codex`). Logs written in the last 10 minutes are cut to nothing, not deleted | the app rebuilds them |
+| `app` | `~/Library/Caches/*` (non-Apple), `~/.cache/*`, `~/Library/Logs`, Electron cache folders in Application Support, editor extensions a newer version replaced, old remote server builds, agents' logs (`~/.gemini`, `~/.codex`). Logs written in the last 10 minutes are cut to nothing, not deleted. An open app's cache waits until it quits; a folder holding a browser profile gives up only its cache subfolders (cookies and logins stay) | the app rebuilds them |
 | `system` | `$TMPDIR` entries idle ≥ 1 day, Xcode DerivedData / device support / simulator caches, `/Library/Logs` crash + diagnostic reports (sudo) | rebuilt or not needed |
 | `trash` | `~/.Trash`; size shows `?` without Full Disk Access (then Finder empties it) | gone for good |
-| `installers` | `.dmg` `.pkg` `.iso` `.xip` in `~/Downloads`; **never cleaned by `--yes`**, only when picked | download again |
+| `installers` | `.dmg` `.pkg` `.iso` `.xip` in `~/Downloads`; **never cleaned by `--yes`**, only when picked, and then to the Trash | download again |
 | `leftovers` | macOS only: `~/Library` folders of apps that are no longer installed, found by bundle id (the id is in the right column of `-n`); **never cleaned by `--yes`**, only when picked | gone: the app starts fresh if reinstalled |
 
 The table is the macOS list. On Linux and Windows the categories are the same, the places differ
