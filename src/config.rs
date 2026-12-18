@@ -46,6 +46,7 @@ impl Level {
 pub struct Config {
     pub level: Level,
     pub idle_days: u64,
+    pub keep_builds_days: u64,
     pub set_aside_days: u64,
     pub low_disk_gb: u64,
     pub monitor_interval_mins: u64,
@@ -58,6 +59,7 @@ impl Default for Config {
         Self {
             level: Level::Plain,
             idle_days: 7,
+            keep_builds_days: 7,
             set_aside_days: 3,
             low_disk_gb: 10,
             monitor_interval_mins: 30,
@@ -124,6 +126,13 @@ pub fn parse(text: &str) -> Config {
                     cfg.idle_days = days;
                 }
             }
+            "keep_builds_days" => {
+                if let Ok(days) = val.parse::<u64>()
+                    && (1..=365).contains(&days)
+                {
+                    cfg.keep_builds_days = days;
+                }
+            }
             "set_aside_days" => {
                 if let Ok(days) = val.parse::<u64>()
                     && (1..=30).contains(&days)
@@ -170,6 +179,8 @@ pub fn render(cfg: &Config) -> String {
          level = \"{}\"\n\n\
          # Days without activity before a project's build files count as idle\n\
          idle_days = {}\n\n\
+         # Days to keep unused build files when trimming an active Rust target/\n\
+         keep_builds_days = {}\n\n\
          # Days to keep set-aside sign-in data before removing it automatically (1-30)\n\
          set_aside_days = {}\n\n\
          # Warn when free disk space drops below this many GB (1-500)\n\
@@ -182,6 +193,7 @@ pub fn render(cfg: &Config) -> String {
          agent = {}\n",
         cfg.level.as_str(),
         cfg.idle_days,
+        cfg.keep_builds_days,
         cfg.set_aside_days,
         cfg.low_disk_gb,
         cfg.monitor_interval_mins,
@@ -216,13 +228,16 @@ pub fn get_key(cfg: &Config, key: &str) -> Result<String> {
     match key {
         "level" => Ok(cfg.level.as_str().to_string()),
         "idle_days" => Ok(cfg.idle_days.to_string()),
+        "keep_builds_days" => Ok(cfg.keep_builds_days.to_string()),
         "set_aside_days" => Ok(cfg.set_aside_days.to_string()),
         "low_disk_gb" => Ok(cfg.low_disk_gb.to_string()),
         "monitor_interval_mins" => Ok(cfg.monitor_interval_mins.to_string()),
         "monitor" => Ok(cfg.monitor.to_string()),
         "agent" => Ok(cfg.agent.to_string()),
         _ => {
-            bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent)")
+            bail!(
+                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent)"
+            )
         }
     }
 }
@@ -237,6 +252,11 @@ pub fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
             let days: u64 = value.trim().parse().with_context(|| format!("invalid idle_days `{value}` (expected 1-3650)"))?;
             ensure!((1..=3650).contains(&days), "idle_days must be between 1 and 3650");
             cfg.idle_days = days;
+        }
+        "keep_builds_days" => {
+            let days: u64 = value.trim().parse().with_context(|| format!("invalid keep_builds_days `{value}` (expected 1-365)"))?;
+            ensure!((1..=365).contains(&days), "keep_builds_days must be between 1 and 365");
+            cfg.keep_builds_days = days;
         }
         "set_aside_days" => {
             let days: u64 = value.trim().parse().with_context(|| format!("invalid set_aside_days `{value}` (expected 1-30)"))?;
@@ -260,7 +280,9 @@ pub fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
             cfg.agent = parse_bool(value).with_context(|| format!("invalid agent `{value}` (use: true, false)"))?;
         }
         _ => {
-            bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent)")
+            bail!(
+                "unknown config key `{key}` (keys: level, idle_days, keep_builds_days, set_aside_days, low_disk_gb, monitor_interval_mins, monitor, agent)"
+            )
         }
     }
     Ok(())
@@ -274,11 +296,12 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
             let file = path(home);
             if as_json {
                 println!(
-                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"set_aside_days\":{},\"low_disk_gb\":{},\"monitor_interval_mins\":{},\"monitor\":{},\"agent\":{}}}",
+                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"keep_builds_days\":{},\"set_aside_days\":{},\"low_disk_gb\":{},\"monitor_interval_mins\":{},\"monitor\":{},\"agent\":{}}}",
                     json::string(&file.display().to_string()),
                     file.is_file(),
                     json::string(cfg.level.as_str()),
                     cfg.idle_days,
+                    cfg.keep_builds_days,
                     cfg.set_aside_days,
                     cfg.low_disk_gb,
                     cfg.monitor_interval_mins,
@@ -289,6 +312,7 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
                 println!("Config: {}{}", tilde(&file, home), if file.is_file() { "" } else { " (defaults, not saved yet)" });
                 println!("  level                 = {}", cfg.level.as_str());
                 println!("  idle_days             = {}", cfg.idle_days);
+                println!("  keep_builds_days      = {}", cfg.keep_builds_days);
                 println!("  set_aside_days        = {}", cfg.set_aside_days);
                 println!("  low_disk_gb           = {}", cfg.low_disk_gb);
                 println!("  monitor_interval_mins = {}", cfg.monitor_interval_mins);
@@ -382,6 +406,7 @@ future_key = "ignored"
             Config {
                 level: Level::Technical,
                 idle_days: 14,
+                keep_builds_days: 7,
                 set_aside_days: 5,
                 low_disk_gb: 10,
                 monitor_interval_mins: 30,
@@ -415,6 +440,7 @@ future_key = "ignored"
         let cfg = Config {
             level: Level::Full,
             idle_days: 10,
+            keep_builds_days: 14,
             set_aside_days: 2,
             low_disk_gb: 15,
             monitor_interval_mins: 60,

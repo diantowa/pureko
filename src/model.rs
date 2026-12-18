@@ -243,6 +243,9 @@ pub enum Action {
     /// Sign-in data of a still-installed app: moved into pureko's private vault for a few days
     /// (`pureko restore`), then removed automatically.
     SetAside,
+    /// Smart trim of an active Rust `target/` folder: removes incremental caches, cross-compile
+    /// targets, and stale builds older than `keep_days`, while keeping recent compiled deps.
+    TrimCargo { keep_days: u64 },
     /// Forget the privacy permissions macOS keeps for this bundle id (`tccutil reset All`).
     Forget(String),
     /// Let the owning tool clean its own cache (it knows its locks and read-only files).
@@ -258,6 +261,7 @@ impl Action {
             Self::AdminEmpty => "admin_empty",
             Self::Trash => "trash",
             Self::SetAside => "set_aside",
+            Self::TrimCargo { .. } => "trim_cargo",
             Self::Forget(_) => "forget",
             Self::Run { .. } => "run",
         }

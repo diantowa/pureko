@@ -88,6 +88,18 @@ fn apply(item: &Item, guard: &Guard, home: &Path, set_aside_days: u64) -> Result
             platform::stop_login_item(&item.path);
             aside::set_aside(home, &item.path, &item.label, item.bytes, set_aside_days).map(|_| ())
         }
+        Action::TrimCargo { keep_days } => {
+            guard.check(&item.path)?;
+            let keep = Duration::from_secs(keep_days.saturating_mul(86_400));
+            let entries = crate::scan::dev::stale_cargo_entries(&item.path, keep);
+            let mut first_err = None;
+            for entry in entries {
+                if let Err(e) = guard.check(&entry).and_then(|()| remove(&entry)) {
+                    first_err.get_or_insert(e);
+                }
+            }
+            first_err.map_or(Ok(()), Err)
+        }
         Action::Forget(bundle_id) => platform::forget_permissions(bundle_id),
         Action::AdminEmpty => {
             guard.check_contents(&item.path)?;
@@ -205,5 +217,27 @@ mod tests {
         std::os::unix::fs::symlink(&target, home.path().join("link.log")).unwrap();
         assert!(cut(&home.path().join("link.log")).is_err());
         assert_eq!(fs::metadata(&target).unwrap().len(), 100);
+    }
+
+    #[test]
+    fn trim_cargo_removes_stale_and_keeps_recent_deps() {
+        let home = TempHome::new("clean-trim-cargo");
+        let guard = Guard::new(home.path(), None);
+        let history = History::open(home.path(), false);
+
+        let target = home.dir("code/app/target");
+        let inc = home.file("code/app/target/debug/incremental/s/a.bin", 128);
+        let cross = home.file("code/app/target/x86_64-pc-windows-msvc/debug/app.exe", 128);
+        let old_dep = home.file("code/app/target/debug/deps/libold.rlib", 128);
+        let fresh_dep = home.file("code/app/target/debug/deps/libfresh.rlib", 128);
+        age(&old_dep, 14 * 86_400);
+
+        let item = Item::new(crate::model::Category::Dev, "~/code/app/target (trim)", target, Action::TrimCargo { keep_days: 7 });
+        let failures = run(&[item], &guard, &history, home.path(), 3, 1, |_| {});
+        assert_eq!(failures, 0);
+        assert!(!inc.exists(), "incremental should be removed");
+        assert!(!cross.exists(), "cross-compile triple should be removed");
+        assert!(!old_dep.exists(), "old dep should be removed");
+        assert!(fresh_dep.exists(), "recent compiled dep must stay");
     }
 }

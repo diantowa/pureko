@@ -107,6 +107,32 @@ fn parse_lsof(text: &str) -> Vec<OpenFile> {
     files
 }
 
+/// `(program, cwd)` of your running processes (`lsof -d cwd`), used to see whether `cargo`,
+/// `rustc` or `rust-analyzer` is working inside a project folder.
+pub fn process_cwds() -> Vec<(String, PathBuf)> {
+    let Ok(out) = Command::new("/usr/sbin/lsof").args(["-n", "-P", "-w", "-d", "cwd", "-F", "cn"]).stdin(Stdio::null()).output() else {
+        return Vec::new();
+    };
+    parse_lsof_cwds(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_lsof_cwds(text: &str) -> Vec<(String, PathBuf)> {
+    let mut program = String::new();
+    let mut cwds = Vec::new();
+    for line in text.lines() {
+        let Some(field) = line.chars().next() else { continue };
+        let value = line.get(field.len_utf8()..).unwrap_or_default();
+        match field {
+            'c' => program = value.to_string(),
+            'n' if !program.is_empty() && value.starts_with('/') => {
+                cwds.push((program.clone(), PathBuf::from(value)));
+            }
+            _ => {}
+        }
+    }
+    cwds
+}
+
 // Disk.
 
 /// Bytes a file takes on disk, the way `du` counts it.
@@ -345,7 +371,21 @@ pub fn fold(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_lsof;
+    use super::{parse_lsof, parse_lsof_cwds};
+    use std::path::PathBuf;
+
+    #[test]
+    fn reads_process_cwds_from_lsof() {
+        let text = "p10\ncrust-analyzer\nfcwd\nn/Users/me/Spaces/raito\np11\nccargo\nfcwd\nn/Users/me/Spaces/pureko\n";
+        let cwds = parse_lsof_cwds(text);
+        assert_eq!(
+            cwds,
+            vec![
+                ("rust-analyzer".into(), PathBuf::from("/Users/me/Spaces/raito")),
+                ("cargo".into(), PathBuf::from("/Users/me/Spaces/pureko")),
+            ]
+        );
+    }
 
     #[test]
     fn reads_open_files_from_lsof() {

@@ -96,6 +96,12 @@ pub fn open_files() -> Option<Vec<OpenFile>> {
     None
 }
 
+/// Reading another process's working directory on Windows needs unsafe APIs; `dev::scan` falls
+/// back to checking `cargo.exe` / `rustc.exe` / `rust-analyzer.exe` in `processes()`.
+pub fn process_cwds() -> Vec<(String, PathBuf)> {
+    Vec::new()
+}
+
 // Disk.
 
 /// Bytes a file takes. Windows reports no allocated size without unsafe code, so its length.

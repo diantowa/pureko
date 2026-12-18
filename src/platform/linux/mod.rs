@@ -117,6 +117,21 @@ pub fn open_files() -> Option<Vec<OpenFile>> {
     Some(files)
 }
 
+/// `(program, cwd)` of your running processes from `/proc/<pid>/{comm,cwd}`.
+pub fn process_cwds() -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
+        .filter_map(|e| {
+            let dir = e.path();
+            let program = fs::read_to_string(dir.join("comm")).ok()?.trim().to_string();
+            let cwd = fs::read_link(dir.join("cwd")).ok()?;
+            Some((program, cwd))
+        })
+        .collect()
+}
+
 // Disk.
 
 /// Bytes a file takes on disk, the way `du` counts it.

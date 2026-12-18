@@ -121,13 +121,15 @@ pub fn scan_preview(items: &[Item], grown: &[Grown], free_bytes: Option<u64>, ho
         })
         .collect();
 
+    let tips = if crate::scan::dev::needs_cargo_tip(items) { vec![string(crate::scan::dev::CARGO_TIP)] } else { Vec::new() };
+
     format!(
         concat!(
             "{{\"schema\":{},\"os\":{},\"free_bytes\":{},",
             "\"summary\":{{\"preselected_bytes\":{},\"preselected_count\":{},",
             "\"pick_yourself_bytes\":{},\"pick_yourself_count\":{},",
             "\"blocked_bytes\":{},\"blocked_count\":{},\"unknown_size\":{}}},",
-            "\"items\":[{}],\"grown\":[{}]}}"
+            "\"items\":[{}],\"grown\":[{}],\"tips\":[{}]}}"
         ),
         SCAN_SCHEMA,
         string(crate::platform::TEXT.os),
@@ -141,6 +143,7 @@ pub fn scan_preview(items: &[Item], grown: &[Grown], free_bytes: Option<u64>, ho
         unknown_size,
         item_rows.join(","),
         grown_rows.join(","),
+        tips.join(","),
     )
 }
 
@@ -199,6 +202,6 @@ mod tests {
         let out = scan_preview(&[], &[], None, Path::new("/home/me"));
         assert!(out.starts_with("{\"schema\":1,"));
         assert!(out.contains("\"free_bytes\":null"));
-        assert!(out.contains("\"items\":[],\"grown\":[]}"));
+        assert!(out.contains("\"items\":[],\"grown\":[],\"tips\":[]}"));
     }
 }

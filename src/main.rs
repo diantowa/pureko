@@ -78,6 +78,10 @@ struct Cli {
     /// Treat a project as left alone after this many idle days (default from config: 7).
     #[arg(short, long, value_name = "DAYS", global = true)]
     min_idle: Option<u64>,
+
+    /// Keep unused Rust build artifacts newer than this many days when trimming active projects (default from config: 7).
+    #[arg(long, value_name = "DAYS", global = true)]
+    keep_builds: Option<u64>,
 }
 
 #[derive(Clone, Subcommand)]
@@ -289,8 +293,15 @@ fn run() -> Result<()> {
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
     let user_dir = platform::user_dir();
     let min_idle = cli.min_idle.unwrap_or(cfg.idle_days);
-    let ctx =
-        Arc::new(scan::Ctx::new(home.clone(), roots, Duration::from_secs(min_idle * 86_400), user_dir.clone(), platform::processes()));
+    let keep_builds = cli.keep_builds.unwrap_or(cfg.keep_builds_days);
+    let ctx = Arc::new(scan::Ctx::new(
+        home.clone(),
+        roots,
+        Duration::from_secs(min_idle * 86_400),
+        Duration::from_secs(keep_builds * 86_400),
+        user_dir.clone(),
+        platform::processes(),
+    ));
     let mut env = Env { cli, home, user_dir, ctx, interactive, cfg };
 
     let flow = match env.cli.cmd.clone() {
@@ -641,6 +652,9 @@ fn print_preview(items: &[Item]) {
     match picked.is_empty() {
         true => println!("\nTotal: up to {}", sum(&auto)),
         false => println!("\nTotal: up to {}, plus {} you pick yourself (never cleaned by --yes)", sum(&auto), sum(&picked)),
+    }
+    if scan::dev::needs_cargo_tip(items) {
+        println!("\nTip: {}", scan::dev::CARGO_TIP);
     }
 }
 

@@ -44,7 +44,7 @@ Trash separately and never pass `trash` in `--only` unless the user explicitly a
 
 | `--only` | What | Comes back how |
 |---|---|---|
-| `dev` | `target/`, `node_modules`, `.next`, `.svelte-kit`, `.turbo`, `.nuxt` of projects idle ≥ `--min-idle` days (default 14) under `--root` (default: the whole home folder) | next build / install |
+| `dev` | `target/` (full clean when idle ≥ `--min-idle` days, default 7; active Rust projects offer an opt-in smart trim of `incremental/`, cross-compile triples and stale builds while keeping recent deps, and wait while `cargo`/`rustc` runs), `node_modules`, `.next`, `.svelte-kit`, `.turbo`, `.nuxt` of idle projects under `--root` | next build / install |
 | `cache` | bun, npm, pnpm (`store prune`), Yarn, uv, pip, Cargo registry/git, Go mod/build, Homebrew, proto and rustup downloads; one item per package `npx` ran (waits while an agent runs it as an MCP server); Docker's build cache (`docker builder prune`, only while Docker runs) | re-downloaded on demand |
 | `browser` | `…/X/<bundle-id>.code_sign_clone/*` left by Chrome, Helium, Brave, Edge, Chromium, ego lite (macOS); browser disk caches (Linux, Windows) | nothing to restore / rebuilt as you browse; skipped while that browser runs |
 | `app` | `~/Library/Caches/*` (non-Apple), `~/.cache/*`, `~/Library/Logs`, Electron cache folders in Application Support / `~/.config` / `AppData`, editor extensions a newer version replaced, old remote server builds, agents' logs (`~/.gemini`, `~/.codex`). Logs written in the last 10 minutes are cut to nothing, not deleted. An open app's cache waits until it quits; a folder holding a browser profile gives up only its cache subfolders (cookies and logins stay) | the app rebuilds them |

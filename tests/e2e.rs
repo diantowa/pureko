@@ -310,3 +310,42 @@ fn monitor_status_and_run_work_without_touching_host_scheduler() {
     let chk_out = String::from_utf8_lossy(&chk.stdout);
     assert!(chk_out.contains("\"low_disk_gb\":500"), "unexpected check json:\n{chk_out}");
 }
+
+#[test]
+fn active_rust_target_offers_smart_trim_without_preselecting_it() {
+    let home = fresh_home("e2e-stage6");
+    let no_tools = home.join("empty-bin");
+    fs::create_dir_all(&no_tools).unwrap();
+
+    // Active Rust project (modified today) with incremental/ + cross-compile triple + fresh dep.
+    let inc = home.join("code/active/target/debug/incremental/s/chunk.bin");
+    fill(&inc, 2 * MB);
+    fs::write(home.join("code/active/Cargo.toml"), "[package]\nname = \"active\"\n").unwrap();
+    let cross = home.join("code/active/target/aarch64-unknown-linux-musl/release/active");
+    fill(&cross, 2 * MB);
+    let fresh_dep = home.join("code/active/target/debug/deps/libfresh.rlib");
+    fill(&fresh_dep, 2 * MB);
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pureko"))
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &no_tools)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let preview = run(&["dev", "-n", "--json"]);
+    let out = String::from_utf8_lossy(&preview.stdout);
+    assert!(preview.status.success(), "dev json failed:\n{out}");
+    assert!(out.contains("\"action\":\"trim_cargo\""), "active rust trim missing:\n{out}");
+    assert!(out.contains("\"tier\":2,\"risk\":\"costs\",\"preselected\":false"), "active trim must be tier 2 / not preselected:\n{out}");
+
+    // `--yes` must NEVER trim an active Rust project automatically.
+    assert!(run(&["dev", "--yes"]).status.success());
+    assert!(inc.exists() && cross.exists() && fresh_dep.exists(), "--yes must not touch active Rust project");
+}

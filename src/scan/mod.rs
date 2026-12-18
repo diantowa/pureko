@@ -3,7 +3,7 @@
 
 mod app;
 mod cache;
-mod dev;
+pub mod dev;
 mod installers;
 mod leftovers;
 pub mod login;
@@ -42,6 +42,8 @@ pub struct Ctx {
     pub home: PathBuf,
     pub roots: Vec<PathBuf>,
     pub min_idle: Duration,
+    /// Unused build files older than this are candidates when trimming an active Rust `target/`.
+    pub keep_builds: Duration,
     /// The system's per-user temp root (see `platform::user_dir`).
     #[cfg_attr(target_os = "linux", allow(dead_code, reason = "Linux has no per-user temp root to scan"))]
     pub user_dir: Option<PathBuf>,
@@ -52,8 +54,15 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn new(home: PathBuf, roots: Vec<PathBuf>, min_idle: Duration, user_dir: Option<PathBuf>, procs: Option<Vec<String>>) -> Self {
-        Self { home, roots, min_idle, user_dir, procs, gone: OnceLock::new() }
+    pub fn new(
+        home: PathBuf,
+        roots: Vec<PathBuf>,
+        min_idle: Duration,
+        keep_builds: Duration,
+        user_dir: Option<PathBuf>,
+        procs: Option<Vec<String>>,
+    ) -> Self {
+        Self { home, roots, min_idle, keep_builds, user_dir, procs, gone: OnceLock::new() }
     }
 }
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Active Rust `target/` smart trimming (`pureko dev`):
+  - Projects where `cargo` or `rustc` is running right now are blocked (detected via process
+    working directory on macOS/Linux, process list on Windows).
+  - Active Rust projects (open in `rust-analyzer` or touched within `idle_days`, default 7) offer
+    an opt-in smart trim (`trim_cargo`, Tier 2, never taken by `--yes`) that removes
+    `incremental/`, cross-compile target triples (`target/<triple>`), and `release`/`doc`/`package`
+    or `deps`/`build` entries untouched for `keep_builds_days` (default 7, `--keep-builds`),
+    keeping recent compiled dependencies intact.
+  - When a Rust `target/` exceeds 2 GB, pureko prints a one-time Cargo config tip (with its
+    debugger trade-off) without ever editing `Cargo.toml` or `~/.cargo/config.toml`.
 - `pureko monitor` (`on`, `off`, `status [--json]`, `run`) on macOS and Linux: opt-in early-warning
   disk checks registered with the OS scheduler (`launchd` LaunchAgent on macOS, `systemd --user`
   timer on Linux — 0 KB RAM resident when idle). Checks every 30 min (`monitor_interval_mins`) for

@@ -240,7 +240,7 @@ Pick some categories with `--only`, for example `pureko junk --only cache,trash`
 
 | Category | macOS | Linux | Windows | How it comes back |
 |---|---|---|---|---|
-| `dev` | `target/` next to a `Cargo.toml`; `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo` next to a `package.json`, in projects idle for `--min-idle` days | the same | the same | next build or install |
+| `dev` | `target/` next to a `Cargo.toml` (full clean when idle, or opt-in smart trim of `incremental/`, cross-compile triples and stale builds for active Rust projects); `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo` next to a `package.json`, in projects idle for `--min-idle` days | the same | the same | next build or install |
 | `cache` | bun, npm, pnpm, Yarn, uv, pip, Cargo, Go, Homebrew, proto and rustup downloads; the packages `npx` ran; Docker's build cache | bun, npm, pnpm, Yarn, uv, pip, Cargo, Go, Homebrew, NuGet, mise, proto, rustup, Gradle, Deno, Composer, node-gyp, Electron, electron-builder, Cypress, Playwright, Puppeteer; `npx`; Docker's build cache | bun, npm, pnpm, Yarn, uv, pip, Cargo, Go, NuGet, Scoop, mise, proto, rustup, Gradle, Deno, Composer, node-gyp, Electron, electron-builder, Cypress, Playwright, Puppeteer, C++ IntelliSense; `npx`; Docker's build cache | downloaded again when needed |
 | `app` | `~/Library/Caches/*` (not Apple's), `~/.cache/*`, `~/Library/Logs`, Electron cache folders; editor extensions a newer version replaced and old remote server builds (VS Code, Cursor, Windsurf, ...); AI agents' logs (`~/.gemini`, `~/.codex`) | `~/.cache/*`, Electron cache folders in `~/.config` (VS Code, Cursor, Discord, Slack, ...); old extensions and server builds; agents' logs | Electron cache folders in `AppData` (VS Code, Cursor, Discord, Slack, ...); old extensions and server builds; agents' logs | the app rebuilds them |
 | `system` | temp files untouched for a day, Xcode DerivedData and simulator caches, system crash reports | the caches of Flatpak and Snap apps, `~/.xsession-errors` | temp files untouched for a day, crash dumps, Windows error reports, DirectX, NVIDIA and AMD shader caches, the WinINet and certificate caches, the Remote Desktop cache, old Squirrel app versions (Discord, Slack, ...) and old Scoop app versions | rebuilt, or not needed |
@@ -321,6 +321,7 @@ Not cleaned on purpose:
 | `-o`, `--only <CAT,...>` | only these [categories](#what-it-cleans) |
 | `-r`, `--root <DIR>` | look for projects only here (repeatable; default: your home folder) |
 | `-m`, `--min-idle <DAYS>` | a project counts as idle after this many days (default from config: 7) |
+| `--keep-builds <DAYS>` | keep unused Rust build files newer than this many days when trimming active projects (default: 7) |
 | `-j`, `--jobs <N>` | clean N items at a time (default: CPU cores) |
 
 ```sh

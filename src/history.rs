@@ -43,6 +43,7 @@ impl History {
             Action::Empty | Action::AdminEmpty | Action::Logs => "emptied",
             Action::Trash => "trashed",
             Action::SetAside => "set aside",
+            Action::TrimCargo { .. } => "trimmed target",
             Action::Forget(_) => "forgot permissions",
             Action::Run { .. } => "cleaned by its tool",
         };
