@@ -19,6 +19,8 @@ pub enum Category {
     Trash,
     /// Installers left in Downloads.
     Installers,
+    /// What apps you deleted still keep (macOS).
+    Leftovers,
     /// An app and its leftovers (uninstall). Not a scan category.
     #[value(skip)]
     Apps,
@@ -28,7 +30,8 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Self; 7] = [Self::Dev, Self::Cache, Self::App, Self::System, Self::Browser, Self::Trash, Self::Installers];
+    pub const ALL: [Self; 8] =
+        [Self::Dev, Self::Cache, Self::App, Self::System, Self::Browser, Self::Trash, Self::Installers, Self::Leftovers];
 
     pub fn title(self) -> &'static str {
         use crate::platform::TEXT;
@@ -40,6 +43,7 @@ impl Category {
             Self::Browser => TEXT.browser_title,
             Self::Trash => TEXT.trash,
             Self::Installers => "Old installers",
+            Self::Leftovers => "Leftovers of deleted apps",
             Self::Apps => "Apps",
             Self::Picked => "Your picks",
         }
@@ -56,6 +60,7 @@ impl Category {
             Self::Browser => TEXT.browser_hint,
             Self::Trash => "files you deleted",
             Self::Installers => "you pick these",
+            Self::Leftovers => "you pick these",
             Self::Apps => "with what they leave behind",
             Self::Picked => "marked by you",
         }
@@ -80,13 +85,20 @@ impl Category {
             Self::Browser => TEXT.browser,
             Self::Trash => TEXT.trash_about,
             Self::Installers => TEXT.installers,
+            Self::Leftovers => {
+                "What apps you already deleted still keep in your Library: their settings, caches and data. Found by the \
+                 app's id, and only when that app is nowhere on this Mac (not in Applications, not anywhere Spotlight \
+                 looks, not running). If you plan to install one again, keep its leftovers: what you saved in it is there. \
+                 Never selected for you."
+            }
             Self::Apps | Self::Picked => "",
         }
     }
 
-    /// Selected when the screen opens. Installers are the user's own files: opt in.
+    /// Selected when the screen opens. Installers are the user's own files, and leftovers may
+    /// hold what they made in an app: opt in.
     pub fn preselect(self) -> bool {
-        self != Self::Installers
+        !matches!(self, Self::Installers | Self::Leftovers)
     }
 }
 
@@ -96,8 +108,12 @@ pub enum Action {
     Remove,
     /// Delete everything inside the directory, keep the directory itself.
     Empty,
+    /// Empty a folder of logs, or one log file: a log written in the last minutes is still open
+    /// in the program writing it, so it is cut to nothing instead of deleted (deleting would free
+    /// nothing until that program quits, and it would keep writing to a file nobody can see).
+    Logs,
     /// Like `Empty`, through `sudo`: the folder belongs to root.
-    #[cfg_attr(windows, allow(dead_code, reason = "no scanner on Windows hands out root-owned folders"))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only macOS scanners hand out root-owned folders"))]
     AdminEmpty,
     /// Picked by hand: move to the Trash, so it can still be put back.
     Trash,

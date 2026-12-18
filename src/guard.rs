@@ -4,7 +4,7 @@
 //! ignores case.
 
 use crate::model::home_rel;
-use crate::platform::{self, NEVER, PROTECTED, fold};
+use crate::platform::{self, APP_DATA, ELECTRON_CACHES, NEVER, PROTECTED, fold};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -13,8 +13,12 @@ pub struct Guard {
     home: PathBuf,
     /// Where deleting is allowed, as given and folded.
     roots: Vec<(PathBuf, PathBuf)>,
-    /// Folded.
+    /// Folded: keys and pureko's own history, never deleted.
+    never: Vec<PathBuf>,
+    /// Folded: never touched by a scanner, save an app's Electron cache (`is_app_cache`).
     protected: Vec<PathBuf>,
+    /// Folded: where apps keep one folder each (`platform::APP_DATA`).
+    app_data: Vec<PathBuf>,
 }
 
 impl Guard {
@@ -31,8 +35,11 @@ impl Guard {
                 (r, f)
             })
             .collect();
-        let protected = PROTECTED.into_iter().chain(NEVER.iter().map(|(p, _)| *p)).map(|p| fold(&home.join(p))).collect();
-        Self { home: home.to_path_buf(), roots, protected }
+        let folded = |rel: &str| fold(&home.join(rel));
+        let never = NEVER.iter().map(|(p, _)| folded(p)).collect();
+        let protected = PROTECTED.iter().map(|p| folded(p)).collect();
+        let app_data = APP_DATA.iter().map(|p| folded(p)).collect();
+        Self { home: home.to_path_buf(), roots, never, protected, app_data }
     }
 
     /// `path` itself is about to be deleted.
@@ -83,10 +90,25 @@ impl Guard {
         let (root, _) = self.roots.iter().find(|(_, f)| folded.starts_with(f)).context("outside the allowed roots")?;
         let depth = path.components().count() - root.components().count();
         ensure!(depth >= min_depth, "too close to {}", root.display());
-        if let Some(p) = self.protected.iter().find(|p| folded.starts_with(p) || p.starts_with(&folded)) {
+        let touches = |p: &&PathBuf| folded.starts_with(p) || p.starts_with(&folded);
+        if let Some(p) = self.never.iter().find(touches) {
+            bail!("touches protected {}", p.display());
+        }
+        if let Some(p) = self.protected.iter().find(touches)
+            && !self.is_app_cache(path)
+        {
             bail!("touches protected {}", p.display());
         }
         no_symlinks(path, root.components().count())
+    }
+
+    /// Exactly `<app data>/<app>/<Electron cache>`, like `~/.config/Code/Cache`: Electron apps
+    /// keep their caches with their settings, and on Linux those sit in ~/.config, which
+    /// scanners otherwise never touch. Nothing but a cache has that shape, so it may go.
+    fn is_app_cache(&self, path: &Path) -> bool {
+        let cache = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| ELECTRON_CACHES.contains(&n));
+        let data = path.parent().and_then(Path::parent).map(fold);
+        cache && data.is_some_and(|d| self.app_data.contains(&d))
     }
 }
 
@@ -113,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn picks_inside_home_only() {
         let home = TempHome::new("guard-pick");
         let guard = Guard::new(home.path(), None);
@@ -128,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn never_keys_or_its_own_history() {
         let home = TempHome::new("guard-never");
         let guard = Guard::new(home.path(), None);
@@ -159,6 +181,40 @@ mod tests {
         assert!(guard.check(&home.dir("src")).is_err(), "too close to home");
         assert!(guard.check(&home.dir("Documents/app/node_modules")).is_err());
         assert!(guard.check(&home.dir(".config/tool/cache")).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_picks_mind_case() {
+        let home = TempHome::new("guard-linux");
+        let guard = Guard::new(home.path(), None);
+        assert!(guard.check_pick(&home.file(".cache/some-app/a", 1)).is_ok());
+        assert!(guard.check_pick(&home.dir("Projects/old")).is_ok());
+        assert!(refused(&guard, home.path()).contains("whole home"));
+        assert!(refused(&guard, &home.dir(".config")).contains("desktop expects"));
+        assert!(refused(&guard, &home.dir(".local/share")).contains("every app"));
+        assert!(refused(&guard, &home.file(".ssh/id_ed25519", 1)).contains("keys"));
+        assert!(refused(&guard, &home.file(".local/share/keyrings/login.keyring", 1)).contains("keys"));
+        // Another folder on a disk that minds case: not the keys.
+        assert!(guard.check_pick(&home.file(".SSH/notes", 1)).is_ok());
+        let log = home.file(".local/share/pureko/history.log", 1);
+        assert!(refused(&guard, &log).contains("history"));
+        assert!(guard.check(&log).is_err());
+        assert!(refused(&guard, Path::new("/etc/hosts")).contains("outside your home"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_electron_caches_go_from_config() {
+        let home = TempHome::new("guard-config");
+        let guard = Guard::new(home.path(), None);
+        assert!(guard.check(&home.dir(".config/Code/Cache")).is_ok());
+        assert!(guard.check(&home.dir(".config/Cursor/GPUCache")).is_ok());
+        assert!(guard.check(&home.dir(".config/Code/User")).is_err(), "settings stay");
+        assert!(guard.check(&home.dir(".config/Code/User/Cache")).is_err(), "one level too deep");
+        assert!(guard.check(&home.dir(".config/Cache")).is_err(), "not inside an app");
+        assert!(guard.check_contents(&home.dir(".config/Code")).is_err());
+        assert!(guard.check(&home.dir(".config/Code/cache")).is_err(), "names mind case");
     }
 
     #[test]

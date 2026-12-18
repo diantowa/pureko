@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,6 +27,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # What the release ships for Linux: one static binary, linked by Rust's own lld.
+      - if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: rustup target add x86_64-unknown-linux-musl && cargo test --locked --target x86_64-unknown-linux-musl
       # The oldest Rust Cargo.toml promises.
       - run: rustup toolchain install 1.88 --profile minimal && cargo +1.88 check --locked
 

@@ -3,21 +3,53 @@
 //! The rest of pureko asks here and never checks which system it runs on.
 //!
 //! Each system gets its own module, picked at compile time, so a build carries only its own
-//! system's code and dependencies. Linux borrows the macOS module for now (it builds and its
-//! tests run there).
+//! system's code and dependencies.
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 mod macos;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub use macos::*;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(not(any(unix, windows)))]
-compile_error!("pureko runs on macOS and Windows");
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+compile_error!("pureko runs on macOS, Linux and Windows");
+
+/// A regular file a running program has open (see `open_files`).
+#[cfg_attr(windows, allow(dead_code, reason = "Windows has no way to list them without a driver"))]
+pub struct OpenFile {
+    pub pid: u32,
+    pub program: String,
+    pub path: std::path::PathBuf,
+    pub bytes: u64,
+    /// Open for writing (a log being written), not only for reading.
+    pub writing: bool,
+    /// Deleted, but still open: its space comes back only when the program closes it.
+    pub deleted: bool,
+}
+
+/// Folder names Chromium and Electron use for disposable data, inside an app's data folder
+/// (`APP_DATA/<app>/<name>`). The guard lets a scanner delete exactly that shape even where the
+/// app's data folder is otherwise protected (~/.config on Linux).
+pub const ELECTRON_CACHES: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "CachedData",
+    "CachedExtensionVSIXs",
+    "CachedProfilesData",
+    "logs",
+];
 
 /// A package manager's download cache, by its place in the home folder.
 pub struct CacheSpec {

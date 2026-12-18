@@ -5,7 +5,7 @@ mod browser;
 mod system;
 mod trash;
 
-use super::{CacheSpec, Text, Zone, tool};
+use super::{CacheSpec, OpenFile, Text, Zone, tool};
 use crate::clean::reason;
 use anyhow::{Context, Result, ensure};
 use std::fs::Metadata;
@@ -65,11 +65,58 @@ pub fn processes() -> Option<Vec<String>> {
     procs.iter().any(|p| p.ends_with("launchd")).then_some(procs)
 }
 
+/// Every process's full command line (`ps -axww -o args=`), to tell which script a runtime
+/// like `node` runs; `None` if `ps` failed.
+pub fn command_lines() -> Option<Vec<String>> {
+    let out = Command::new("/bin/ps").args(["-axww", "-o", "args="]).stdin(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+}
+
+/// The regular files your programs have open, from `lsof` (other users' need root). `None` if
+/// `lsof` gave nothing; it exits 1 whenever one file couldn't be read, so that is not failure.
+pub fn open_files() -> Option<Vec<OpenFile>> {
+    let out = Command::new("/usr/sbin/lsof").args(["-n", "-P", "-w", "+L", "-F", "pcfatskn"]).stdin(Stdio::null()).output().ok()?;
+    let files = parse_lsof(&String::from_utf8_lossy(&out.stdout));
+    (!files.is_empty()).then_some(files)
+}
+
+/// `lsof -F`: one field per line, its letter first. A process (`p` pid, `c` command) is followed
+/// by its files (`f` starts one; `a` access, `t` type, `s` size, `k` links, `n` name last).
+fn parse_lsof(text: &str) -> Vec<OpenFile> {
+    let (mut pid, mut program) = (0, String::new());
+    let (mut writing, mut regular, mut bytes, mut links) = (false, false, 0, 1);
+    let mut files = Vec::new();
+    for line in text.lines() {
+        let Some(field) = line.chars().next() else { continue };
+        let value = line.get(field.len_utf8()..).unwrap_or_default();
+        match field {
+            'p' => pid = value.parse().unwrap_or(0),
+            'c' => program = value.to_string(),
+            'f' => (writing, regular, bytes, links) = (false, false, 0, 1),
+            'a' => writing = matches!(value, "w" | "u"),
+            't' => regular = value == "REG",
+            's' => bytes = value.parse().unwrap_or(0),
+            'k' => links = value.parse().unwrap_or(1),
+            'n' if regular => {
+                let path = PathBuf::from(value);
+                files.push(OpenFile { pid, program: program.clone(), path, bytes, writing, deleted: links == 0 });
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
 // Disk.
 
 /// Bytes a file takes on disk, the way `du` counts it.
 pub fn allocated(meta: &Metadata) -> u64 {
     meta.blocks() * 512
+}
+
+/// Whether two looks at a path saw the same file (a link swapped in between would not be).
+pub fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
 /// For a file with more than one hard link, what identifies it, so it is counted once
@@ -196,19 +243,40 @@ pub const CACHE_SPECS: &[CacheSpec] = &[
     CacheSpec { label: "Go module cache", path: "go/pkg/mod", tool: tool("go", &["clean", "-modcache"], &["version"]) },
     CacheSpec { label: "Go build cache", path: "Library/Caches/go-build", tool: tool("go", &["clean", "-cache"], &["version"]) },
     CacheSpec { label: "Homebrew downloads", path: "Library/Caches/Homebrew", tool: None },
+    CacheSpec { label: "proto downloads", path: ".proto/cache", tool: None },
+    CacheSpec { label: "rustup downloads", path: ".rustup/downloads", tool: None },
+    CacheSpec { label: "rustup unfinished installs", path: ".rustup/tmp", tool: None },
 ];
 
-/// Children of `APP_CACHES` that `CACHE_SPECS` handles, so the app scanner skips them.
-pub const OWNED_APP_CACHES: &[&str] = &["Yarn", "pip", "go-build", "Homebrew"];
+/// Where `npx` keeps the packages it ran, one folder each.
+pub const NPX: &str = ".npm/_npx";
 
-/// Relative to home: folders holding one disposable cache folder per app.
-pub const APP_CACHES: &[&str] = &["Library/Caches"];
+/// Children of `APP_CACHES` the app scanner leaves alone: `CACHE_SPECS` cleans them, or they
+/// are not disposable even though they sit in a cache folder.
+pub const OWNED_APP_CACHES: &[&str] = &[
+    // CACHE_SPECS.
+    "Yarn",
+    "pip",
+    "go-build",
+    "Homebrew",
+    "uv",
+    // Models that take hours to download again, rclone's uploads still on their way, and the
+    // Codex app's runtime with the plugins you installed.
+    "huggingface",
+    "torch",
+    "rclone",
+    "codex-runtimes",
+];
+
+/// Relative to home: folders holding one disposable cache folder per app. `~/.cache` is where
+/// command-line tools that follow the Linux convention keep theirs on a Mac too.
+pub const APP_CACHES: &[&str] = &["Library/Caches", ".cache"];
 /// Relative to home: apps' logs, each emptied as a whole.
 pub const APP_LOGS: &[&str] = &["Library/Logs"];
 /// Relative to home: folders with one folder per app, where Electron apps keep their caches.
 pub const APP_DATA: &[&str] = &["Library/Application Support"];
 /// Caches of the system's own apps, which it manages itself.
-pub const SYSTEM_PREFIX: &str = "com.apple.";
+pub const SYSTEM_PREFIXES: &[&str] = &["com.apple."];
 
 /// Home folders that hold no projects but hundreds of thousands of files.
 /// `go` is the module cache: its sources ship their own package.json files.
@@ -246,11 +314,12 @@ Examples:
   pureko junk -y -j 4    clean caches and leftovers, 4 at a time, no questions
   pureko uninstall       remove apps with their leftovers
   pureko diy ~/Movies    browse a folder and pick what goes yourself
+  pureko watch --for 60  watch what grows and which program writes it, for a minute
   pureko trace zoom      everything Zoom keeps on this Mac
   pureko trash ~/Library/Caches/us.zoom.xos --yes
   pureko skill           set up the skill for your AI agents
 
-Categories for -o: dev, cache, app, system, browser, trash, installers",
+Categories for -o: dev, cache, app, system, browser, trash, installers, leftovers",
 };
 
 /// `program` as found on PATH.
@@ -272,4 +341,22 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 /// For comparing paths: a Mac's disk ignores case by default, so `~/.SSH` is `~/.ssh`.
 pub fn fold(path: &Path) -> PathBuf {
     PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_lsof;
+
+    #[test]
+    fn reads_open_files_from_lsof() {
+        let text = "p42\ncAntigravity\nfcwd\na \ntDIR\ns96\nk3\nn/Users/me\n\
+                    f12\naw\ntREG\ns5000\nk1\nn/Users/me/logs/main.log\n\
+                    f13\nau\ntREG\ns900\nk0\nn/private/tmp/gone\n\
+                    p7\ncHelium\nftxt\na \ntREG\ns77\nk1\nn/Applications/Helium.app/x\n";
+        let files = parse_lsof(text);
+        assert_eq!(files.len(), 3, "the folder is not a file");
+        assert!(files[0].writing && !files[0].deleted && files[0].bytes == 5000 && files[0].pid == 42);
+        assert!(files[1].writing && files[1].deleted);
+        assert!(!files[2].writing && files[2].program == "Helium");
+    }
 }

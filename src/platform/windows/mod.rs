@@ -4,7 +4,7 @@
 mod browser;
 mod system;
 
-use super::{CacheSpec, Text, Zone, tool};
+use super::{CacheSpec, OpenFile, Text, Zone, tool};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fs::Metadata;
 use std::os::windows::process::CommandExt;
@@ -79,11 +79,35 @@ pub fn processes() -> Option<Vec<String>> {
     (!procs.is_empty()).then_some(procs)
 }
 
+/// Every process's full command line, to tell which script a runtime like `node.exe` runs;
+/// `None` if PowerShell can't list them. Takes about a second, so only asked for when needed.
+pub fn command_lines() -> Option<Vec<String>> {
+    let out = Command::new(system32(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | ForEach-Object CommandLine"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+}
+
+/// Which program has which file open: Windows tells only through a kernel driver (what
+/// Process Explorer installs) or the Restart Manager's unsafe API, so not here.
+pub fn open_files() -> Option<Vec<OpenFile>> {
+    None
+}
+
 // Disk.
 
 /// Bytes a file takes. Windows reports no allocated size without unsafe code, so its length.
 pub fn allocated(meta: &Metadata) -> u64 {
     meta.len()
+}
+
+/// Whether two looks at a path saw the same file. Windows names a file by its index only
+/// through unsafe code; making a link there takes administrator rights or developer mode, and
+/// the caller has just seen a plain file, so this is taken on trust.
+pub fn same_file(_a: &Metadata, _b: &Metadata) -> bool {
+    true
 }
 
 /// Hard links can't be told apart without unsafe code yet: each is counted (pnpm sizes run high).
@@ -292,7 +316,13 @@ pub const CACHE_SPECS: &[CacheSpec] = &[
     CacheSpec { label: "Playwright browsers", path: r"AppData\Local\ms-playwright", tool: None },
     CacheSpec { label: "Puppeteer browsers", path: r".cache\puppeteer", tool: None },
     CacheSpec { label: "C++ IntelliSense cache", path: r"AppData\Local\Microsoft\vscode-cpptools\ipch", tool: None },
+    CacheSpec { label: "proto downloads", path: r".proto\cache", tool: None },
+    CacheSpec { label: "rustup downloads", path: r".rustup\downloads", tool: None },
+    CacheSpec { label: "rustup unfinished installs", path: r".rustup\tmp", tool: None },
 ];
+
+/// Where `npx` keeps the packages it ran, one folder each.
+pub const NPX: &str = r"AppData\Local\npm-cache\_npx";
 
 /// Children of `APP_CACHES` that `CACHE_SPECS` handles, so the app scanner skips them.
 pub const OWNED_APP_CACHES: &[&str] = &[];
@@ -304,7 +334,7 @@ pub const APP_LOGS: &[&str] = &[];
 /// Relative to home: folders with one folder per app, where Electron apps keep their caches.
 pub const APP_DATA: &[&str] = &[r"AppData\Roaming", r"AppData\Local"];
 /// Caches of the system's own apps, which it manages itself.
-pub const SYSTEM_PREFIX: &str = "Microsoft";
+pub const SYSTEM_PREFIXES: &[&str] = &["Microsoft"];
 
 /// Home folders that hold no projects but hundreds of thousands of files.
 /// `go` is the module cache: its sources ship their own package.json files.
@@ -340,6 +370,7 @@ Examples:
   pureko dev -n          list old build files, delete nothing
   pureko junk -y -j 4    clean caches and leftovers, 4 at a time, no questions
   pureko diy ~\\Videos    browse a folder and pick what goes yourself
+  pureko watch --for 60  watch what grows, for a minute
   pureko trash ~\\Downloads\\old-project --yes
   pureko skill           set up the skill for your AI agents
 

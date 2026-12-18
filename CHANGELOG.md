@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- `pureko watch`: free space, the folders that grow and, on macOS and Linux, which program writes
+  to them, every 10 seconds (`--every`) until Ctrl-C or for `--for` seconds. A log that grows by
+  100 MB while you watch can be cut to nothing from the terminal. Space held by deleted files a
+  program still has open is reported too.
+- Every scan remembers how big each cache and log folder was (`sizes.tsv`, next to
+  `history.log`, kept for 30 days) and says which grew by a gigabyte or more, at a gigabyte a day
+  or faster, since the last scan.
+- Logs written in the last 10 minutes are cut to nothing instead of deleted, so the program
+  writing them gives the space back now and goes on logging.
+- New on every system: proto and rustup downloads, the packages `npx` ran (one at a time, and
+  never while an agent runs one as an MCP server), Docker's build cache (`docker builder prune`;
+  images, containers and volumes stay), editor extensions a newer version replaced, old builds of
+  an editor's remote server, and the logs of AI agents in `~/.gemini` and `~/.codex`.
+- macOS: `~/.cache`, where command-line tools that follow the Linux convention keep theirs.
+  Model downloads (`huggingface`, `torch`) and rclone's pending uploads stay.
+- Linux: `~/.xsession-errors`.
+- Leftovers of deleted apps (macOS): `pureko junk --only leftovers` lists what apps you already
+  removed still keep in `~/Library`, found by bundle id and only when that app is nowhere on the
+  Mac (not in Applications, not anywhere Spotlight looks, not running). For Cursor, VS Code and
+  Windsurf it also finds their old `extensions` folder. Never selected for you.
+- Linux: package-manager caches, `~/.cache`, the cache folders of Electron apps in `~/.config`,
+  Flatpak and Snap app caches, browser caches (Chrome, Chromium, Brave, Edge, Vivaldi, Opera,
+  Firefox, Zen, also as Snap or Flatpak), the Trash and old `.deb`/`.rpm` installers. Keyrings,
+  KWallet, `~/.password-store` and `~/.pki` are never touched. Uninstall and `trace` stay macOS
+  only for now.
+- Releases now carry static Linux builds for x64 and ARM64, and the install script picks the
+  right one: `curl -fsSL https://pureko.diantowa.com/install | sh`.
 - Windows: the same caches, temp files, crash reports, shader caches, browser caches (Chrome,
   Edge, Brave, Vivaldi, Firefox and more), old Squirrel and Scoop app versions, the Recycle Bin
   and old installers, all in your own folders and without an administrator. Uninstall and

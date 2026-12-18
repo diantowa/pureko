@@ -1,15 +1,24 @@
-//! Package-manager download caches (where each lives: `platform::CACHE_SPECS`). Where the tool
-//! has its own clean command we use it: it knows its locks, read-only files (Go) and which store
-//! entries are still referenced (pnpm).
+//! Package-manager download caches (where each lives: `platform::CACHE_SPECS`), the packages
+//! `npx` ran, and Docker's build cache. Where the tool has its own clean command we use it: it
+//! knows its locks, read-only files (Go) and which store entries are still referenced (pnpm).
 
-use super::Ctx;
+use super::{Ctx, children, is_real_dir, json_pairs};
 use crate::model::{Action, Category, Item, home_rel};
-use crate::platform::{CACHE_SPECS, Tool};
+use crate::platform::{self, CACHE_SPECS, NPX, Tool};
 use rayon::prelude::*;
+use std::fs;
 use std::process::Stdio;
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
-    // In parallel: a probe like `pnpm --version` boots Node and takes about a second.
+    // In parallel: a probe like `pnpm --version` boots Node and takes about a second, and
+    // Docker answers only as fast as its engine.
+    let (mut items, (npx, docker)) = rayon::join(|| specs(ctx), || rayon::join(|| npx(ctx), || docker(ctx)));
+    items.extend(npx);
+    items.extend(docker);
+    items
+}
+
+fn specs(ctx: &Ctx) -> Vec<Item> {
     CACHE_SPECS
         .par_iter()
         .filter_map(|spec| {
@@ -31,12 +40,81 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         .collect()
 }
 
+/// What `npx` ran, one folder per package, fetched again on its next run. An MCP server an agent
+/// starts through `npx` runs from its folder for as long as the agent does, so a folder named in
+/// a running command line waits.
+fn npx(ctx: &Ctx) -> Vec<Item> {
+    let packages: Vec<_> = children(&ctx.home.join(NPX)).into_iter().filter(|(_, path)| is_real_dir(path)).collect();
+    if packages.is_empty() {
+        return Vec::new();
+    }
+    let running = platform::command_lines();
+    packages
+        .into_iter()
+        .map(|(hash, path)| {
+            let name =
+                fs::read_to_string(path.join("package.json")).ok().and_then(|json| package_name(&json)).unwrap_or_else(|| hash.clone());
+            let mut item = Item::new(Category::Cache, format!("npx · {name}"), path, Action::Remove).with_detail(home_rel(NPX));
+            item.blocked = match &running {
+                None => Some("can't tell whether it runs".into()),
+                Some(lines) => lines.iter().any(|l| l.contains(&hash)).then(|| format!("{name} is running: stop it first")),
+            };
+            item
+        })
+        .collect()
+}
+
+/// The package an `npx` folder was made for, with the versions it asked for: the first of its
+/// `dependencies` (one folder per version asked, so the same package can be there twice).
+fn package_name(json: &str) -> Option<String> {
+    let pairs = json_pairs(json);
+    let at = pairs.iter().position(|(key, _)| *key == "dependencies")?;
+    pairs.get(at + 1).map(|(name, version)| format!("{name} {version}").trim_end().to_string())
+}
+
+/// Docker's build cache, which only Docker can see into (its files live in its own disk image
+/// on a Mac and on Windows). Listed only while Docker runs, sized by Docker itself. Images,
+/// containers and volumes are left alone: they can hold work.
+fn docker(ctx: &Ctx) -> Option<Item> {
+    platform::find_program("docker")?;
+    let out = platform::command("docker")
+        .args(["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let bytes = String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("Build Cache\t")).and_then(docker_size)?;
+    let prune = Action::Run { program: "docker", args: &["builder", "prune", "--force"] };
+    let mut item = Item::new(Category::Cache, "Docker build cache", ctx.home.join(".docker"), prune).with_detail("docker builder prune");
+    item.bytes = bytes;
+    (bytes > 0).then_some(item)
+}
+
+/// `1.234GB`, `512.5kB (40%)`: Docker's sizes, in decimal units.
+fn docker_size(text: &str) -> Option<u64> {
+    let token = text.split_whitespace().next()?;
+    let (number, unit) = token.split_at(token.find(|c: char| c.is_ascii_alphabetic())?);
+    let scale = match unit.to_ascii_uppercase().as_str() {
+        "B" => 1e0,
+        "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((number.parse::<f64>().ok()? * scale) as u64)
+}
+
 /// `None` when the tool is usable, otherwise why it isn't.
 fn health(t: &Tool) -> Option<String> {
-    if crate::platform::find_program(t.program).is_none() {
+    if platform::find_program(t.program).is_none() {
         return Some(format!("{} is not installed", t.program));
     }
-    let ok = crate::platform::command(t.program)
+    let ok = platform::command(t.program)
         .args(t.probe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -44,4 +122,24 @@ fn health(t: &Tool) -> Option<String> {
         .status()
         .is_ok_and(|s| s.success());
     (!ok).then(|| format!("{} is broken: reinstall it", t.program))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_docker_sizes() {
+        assert_eq!(docker_size("1.234GB"), Some(1_234_000_000));
+        assert_eq!(docker_size("512.5kB (40%)"), Some(512_500));
+        assert_eq!(docker_size("0B"), Some(0));
+        assert_eq!(docker_size("lots"), None);
+    }
+
+    #[test]
+    fn names_an_npx_folder_by_its_package() {
+        let json = r#"{"dependencies": {"chrome-devtools-mcp": "^1.16.0"}, "_npx": {"packages": ["chrome-devtools-mcp@latest"]}}"#;
+        assert_eq!(package_name(json).as_deref(), Some("chrome-devtools-mcp ^1.16.0"));
+        assert_eq!(package_name("{}"), None);
+    }
 }

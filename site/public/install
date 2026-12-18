@@ -35,11 +35,32 @@ tildify() {
   esac
 }
 
+# The release built for this system: one universal binary for every Mac, one static binary per
+# processor for Linux (it runs on any distribution, and in WSL).
+platform() {
+  case $(uname -s) in
+    Darwin) printf macos ;;
+    Linux)
+      case $(uname -m) in
+        x86_64 | amd64) printf linux-x64 ;;
+        aarch64 | arm64) printf linux-arm64 ;;
+        *) fail "no Linux build for $(uname -m) yet: x86_64 and arm64 only" ;;
+      esac ;;
+    *) fail "this script is for macOS and Linux; on Windows, run in PowerShell: irm https://pureko.diantowa.com/install.ps1 | iex" ;;
+  esac
+}
+
+# `shasum` comes with macOS, `sha256sum` with Linux; both read the same checksum file.
+check_sum() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$1"; else shasum -a 256 -c "$1"; fi
+}
+
 main() {
-  [ "$(uname -s)" = Darwin ] || fail "this script is for macOS; on Windows, run in PowerShell: irm https://pureko.diantowa.com/install.ps1 | iex (Linux and WSL aren't supported yet)"
+  target=$(platform)
   [ "$(id -u)" != 0 ] || fail "run this as yourself, not with sudo: pureko lives in your home folder"
   [ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "HOME isn't set to your home folder"
-  need curl; need tar; need shasum; need uname; need mktemp
+  need curl; need tar; need uname; need mktemp
+  command -v sha256sum >/dev/null 2>&1 || need shasum
 
   install_dir=${PUREKO_INSTALL:-$HOME/.pureko}
   case $install_dir in /*) ;; *) fail "PUREKO_INSTALL must be an absolute path" ;; esac
@@ -53,7 +74,7 @@ main() {
   fi
   printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "not a release: $version"
 
-  asset=pureko-$version-macos.tar.gz
+  asset=pureko-$version-$target.tar.gz
   url=https://github.com/$repo/releases/download/$version/$asset
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -61,7 +82,7 @@ main() {
   say "Downloading pureko $version"
   fetch "$url" -o "$tmp/$asset" || fail "can't download $url"
   fetch "$url.sha256" -o "$tmp/$asset.sha256" || fail "can't download the checksum"
-  (cd "$tmp" && shasum -a 256 -c "$asset.sha256" >/dev/null 2>&1) || fail "checksum doesn't match: not installing"
+  (cd "$tmp" && check_sum "$asset.sha256" >/dev/null 2>&1) || fail "checksum doesn't match: not installing"
   checked="checksum"
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     gh attestation verify "$tmp/$asset" --repo "$repo" >/dev/null 2>&1 \
@@ -73,7 +94,7 @@ main() {
   mkdir -p "$bin_dir"
   chmod 755 "$tmp/pureko"
   mv -f "$tmp/pureko" "$bin_dir/pureko"
-  "$bin_dir/pureko" --version >/dev/null 2>&1 || fail "$(tildify "$bin_dir")/pureko doesn't run on this Mac"
+  "$bin_dir/pureko" --version >/dev/null 2>&1 || fail "$(tildify "$bin_dir")/pureko doesn't run on this computer"
 
   say ""
   say "pureko $version was installed to $(tildify "$bin_dir")/pureko"
@@ -86,7 +107,10 @@ main() {
   if [ "$bin_dir" = "$HOME/.pureko/bin" ]; then shown_dir='$HOME/.pureko/bin'; else shown_dir=$bin_dir; fi
   case $shell_name in
     zsh) rc=${ZDOTDIR:-$HOME}/.zshrc; line="export PATH=\"$shown_dir:\$PATH\"" ;;
-    bash) rc=$HOME/.bash_profile; line="export PATH=\"$shown_dir:\$PATH\"" ;;
+    # A Mac's terminal starts bash as a login shell, which reads .bash_profile; Linux's doesn't.
+    bash)
+      if [ "$target" = macos ]; then rc=$HOME/.bash_profile; else rc=$HOME/.bashrc; fi
+      line="export PATH=\"$shown_dir:\$PATH\"" ;;
     fish) rc=$HOME/.config/fish/config.fish; line="fish_add_path \"$shown_dir\"" ;;
     *) rc= ; line= ;;
   esac

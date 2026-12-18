@@ -70,9 +70,14 @@ pub struct Who {
 }
 
 impl Who {
+    /// An app that is gone, known only by the bundle ids and names its leftovers carry.
+    pub fn gone(ids: Vec<String>, names: Vec<String>) -> Self {
+        Self { ids, names, apps: Vec::new() }
+    }
+
     /// `com.foo.app` owns `com.foo.app`, `com.foo.app.helper` and `com.foo.app.plist`, never
     /// `com.foo.apple`; a name owns only a folder named exactly like it.
-    fn owns(&self, entry: &str) -> bool {
+    pub fn owns(&self, entry: &str) -> bool {
         let stem = SUFFIXES.iter().find_map(|s| entry.strip_suffix(s)).unwrap_or(entry).to_ascii_lowercase();
         self.ids.iter().any(|id| {
             let id = id.to_ascii_lowercase();
@@ -179,32 +184,9 @@ pub fn all(who: &Who, home: &Path, procs: Option<&[String]>) -> Vec<Trace> {
             t
         })
         .collect();
-    let lib = home.join("Library");
-    let mut places: Vec<(PathBuf, &str)> = Vec::new();
-    for (dir, kind) in USER {
-        places.extend(owned_in(&lib.join(dir), who).into_iter().map(|p| (p, kind)));
-    }
-    for (dir, kind) in [("Application Support", "app data"), ("Caches", "cache"), ("Logs", "logs")] {
-        places.extend(vendored(&lib.join(dir), who).into_iter().map(|p| (p, kind)));
-    }
-    if let Ok(entries) = fs::read_dir(lib.join("Group Containers")) {
-        let shared = entries.flatten().filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            who.ids.iter().any(|id| owns_group_container(&name, id))
-        });
-        places.extend(shared.map(|e| (e.path(), "shared data")));
-    }
-    // Crash reports are named after the app: `Zoom-2026-12-01-101010.ips`.
-    if let Ok(entries) = fs::read_dir(lib.join("Logs/DiagnosticReports")) {
-        let reports = entries.flatten().filter(|e| {
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            who.names.iter().any(|n| name.starts_with(&format!("{}-", n.to_ascii_lowercase())))
-        });
-        places.extend(reports.map(|e| (e.path(), "crash report")));
-    }
     let open = running(procs);
     traces.extend(
-        places
+        library(who, home)
             .par_iter()
             .map(|(p, kind)| {
                 let mut t = entry(p, kind, home);
@@ -232,6 +214,34 @@ pub fn all(who: &Who, home: &Path, procs: Option<&[String]>) -> Vec<Trace> {
         risk: None,
     }));
     traces
+}
+
+/// What `who` keeps in ~/Library, each with what kind of thing it is.
+pub fn library(who: &Who, home: &Path) -> Vec<(PathBuf, &'static str)> {
+    let lib = home.join("Library");
+    let mut places: Vec<(PathBuf, &'static str)> = Vec::new();
+    for (dir, kind) in USER {
+        places.extend(owned_in(&lib.join(dir), who).into_iter().map(|p| (p, kind)));
+    }
+    for (dir, kind) in [("Application Support", "app data"), ("Caches", "cache"), ("Logs", "logs")] {
+        places.extend(vendored(&lib.join(dir), who).into_iter().map(|p| (p, kind)));
+    }
+    if let Ok(entries) = fs::read_dir(lib.join("Group Containers")) {
+        let shared = entries.flatten().filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            who.ids.iter().any(|id| owns_group_container(&name, id))
+        });
+        places.extend(shared.map(|e| (e.path(), "shared data")));
+    }
+    // Crash reports are named after the app: `Zoom-2026-12-01-101010.ips`.
+    if let Ok(entries) = fs::read_dir(lib.join("Logs/DiagnosticReports")) {
+        let reports = entries.flatten().filter(|e| {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            who.names.iter().any(|n| name.starts_with(&format!("{}-", n.to_ascii_lowercase())))
+        });
+        places.extend(reports.map(|e| (e.path(), "crash report")));
+    }
+    places
 }
 
 /// One level deeper, in a vendor's folder: `Application Support/Google/Chrome` belongs to

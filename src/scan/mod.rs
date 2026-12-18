@@ -5,7 +5,12 @@ mod app;
 mod cache;
 mod dev;
 mod installers;
+mod leftovers;
+mod tools;
 
+pub use tools::agent_log_dirs;
+
+use crate::growth::{self, Seen};
 use crate::model::{Category, Item};
 use crate::platform;
 use crate::size::disk_usage;
@@ -13,8 +18,8 @@ use rayon::prelude::*;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub enum Found {
@@ -37,16 +42,19 @@ pub struct Ctx {
     pub roots: Vec<PathBuf>,
     pub min_idle: Duration,
     /// The system's per-user temp root (see `platform::user_dir`).
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "Linux has no per-user temp root to scan"))]
     pub user_dir: Option<PathBuf>,
     /// Executable paths of running processes; `None` if `ps` failed (then nothing is "idle").
     pub procs: Option<Vec<String>>,
 }
 
-/// Starts one scanner thread per category and returns the stream of what they find.
-pub fn start(ctx: Arc<Ctx>, categories: &[Category]) -> Receiver<Found> {
+/// Starts one scanner thread per category and returns the stream of what they find. Every size
+/// measured in a folder that grows on its own goes to `sizes` too, small ones included: the
+/// folder of logs that is 5 MB today is the one to compare with when it is 8 GB tomorrow.
+pub fn start(ctx: Arc<Ctx>, categories: &[Category], sizes: &Arc<Mutex<Vec<Seen>>>) -> Receiver<Found> {
     let (tx, rx) = mpsc::channel();
     for &category in categories {
-        let (ctx, tx) = (Arc::clone(&ctx), tx.clone());
+        let (ctx, tx, sizes) = (Arc::clone(&ctx), tx.clone(), Arc::clone(sizes));
         std::thread::spawn(move || {
             let candidates = match category {
                 Category::Dev => dev::scan(&ctx),
@@ -56,14 +64,23 @@ pub fn start(ctx: Arc<Ctx>, categories: &[Category]) -> Receiver<Found> {
                 Category::Browser => platform::browser_leftovers(&ctx),
                 Category::Trash => platform::trash_contents(&ctx),
                 Category::Installers => installers::scan(&ctx),
+                Category::Leftovers => leftovers::scan(&ctx),
                 Category::Apps | Category::Picked => Vec::new(),
             };
             candidates.into_par_iter().for_each_with(tx.clone(), |tx, mut item| {
-                if !item.unknown_size {
+                // A size the owning tool reported (Docker's) is kept: its files can't be read.
+                let measure = !item.unknown_size && item.bytes == 0;
+                if measure {
                     item.bytes = disk_usage(&item.path);
-                    if item.bytes < min_bytes(category) {
-                        return;
-                    }
+                }
+                if growth::tracked(category)
+                    && !item.unknown_size
+                    && let Ok(mut sizes) = sizes.lock()
+                {
+                    sizes.push(Seen::now(&item.path, item.bytes));
+                }
+                if measure && item.bytes < min_bytes(category) {
+                    return;
                 }
                 let _ = tx.send(Found::Item(Box::new(item)));
             });
@@ -89,6 +106,8 @@ pub struct Stream {
     pub items: usize,
     /// Something with an unknown size (the Trash without Full Disk Access) is in there.
     pub unknown: bool,
+    /// Sizes measured and not handed to `growth` yet.
+    sizes: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Stream {
@@ -96,8 +115,9 @@ impl Stream {
         let mut categories = categories.to_vec();
         categories.sort();
         categories.dedup();
+        let sizes = Arc::default();
         Self {
-            rx: start(ctx, &categories),
+            rx: start(ctx, &categories, &sizes),
             read: VecDeque::new(),
             left: categories.len(),
             started: Instant::now(),
@@ -105,7 +125,13 @@ impl Stream {
             bytes: 0,
             items: 0,
             unknown: false,
+            sizes,
         }
+    }
+
+    /// Takes the sizes measured so far (see `growth`).
+    pub fn sizes(&mut self) -> Vec<Seen> {
+        self.sizes.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default()
     }
 
     pub fn done(&self) -> bool {
@@ -188,4 +214,78 @@ pub fn age(path: &Path) -> Option<Duration> {
 /// A folder, not a link to one.
 pub fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Why `path` must wait: a running program was started from inside it (a binary an extension
+/// ships, a tool's bundled runtime). When the process list can't be read, nothing is known not
+/// to run.
+pub fn runs_from(procs: Option<&[String]>, path: &Path) -> Option<String> {
+    let Some(procs) = procs else { return Some("can't list running programs".into()) };
+    let running = procs.iter().map(Path::new).find(|p| p.starts_with(path))?;
+    let name = running.file_name().map_or_else(|| running.display().to_string(), |n| n.to_string_lossy().into_owned());
+    Some(format!("{name} runs from here: quit it first"))
+}
+
+/// The `"key": value` pairs of a JSON text, at any depth and in order: string values without
+/// their quotes, other values as written, objects and arrays as `""` (their own pairs follow).
+/// Enough for the few flat facts read from tools' own files, without a JSON library.
+pub fn json_pairs(text: &str) -> Vec<(&str, &str)> {
+    let mut pairs = Vec::new();
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once('"') {
+        let Some((key, tail)) = string_at(after) else { break };
+        rest = tail;
+        let Some(value) = tail.trim_start().strip_prefix(':').map(str::trim_start) else { continue };
+        if let Some(quoted) = value.strip_prefix('"') {
+            let Some((text, tail)) = string_at(quoted) else { break };
+            pairs.push((key, text));
+            rest = tail;
+        } else if value.starts_with(['{', '[']) {
+            pairs.push((key, ""));
+            rest = value;
+        } else {
+            let end = value.find([',', '}', ']']).unwrap_or(value.len());
+            let (literal, tail) = value.split_at(end);
+            pairs.push((key, literal.trim_end()));
+            rest = tail;
+        }
+    }
+    pairs
+}
+
+/// A JSON string's text up to its closing quote, and what follows that quote.
+fn string_at(s: &str) -> Option<(&str, &str)> {
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '\\' if !escaped => escaped = true,
+            '"' if !escaped => return Some((s.get(..i)?, s.get(i + 1..)?)),
+            _ => escaped = false,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_flat_facts_from_json() {
+        let obsolete = r#"{"a.b-1.0.0":true, "c.d-2.0.0" : false}"#;
+        assert_eq!(json_pairs(obsolete), vec![("a.b-1.0.0", "true"), ("c.d-2.0.0", "false")]);
+        let npx = r#"{"dependencies": {"chrome-devtools-mcp": "^1.16.0"}, "_npx": {"packages": ["x@latest"]}}"#;
+        assert_eq!(json_pairs(npx), vec![("dependencies", ""), ("chrome-devtools-mcp", "^1.16.0"), ("_npx", ""), ("packages", "")]);
+        assert_eq!(json_pairs(r#"{"say": "a \"quoted\" word", "n": 3}"#), vec![("say", r#"a \"quoted\" word"#), ("n", "3")]);
+        assert!(json_pairs(r#"{"broken": "no end"#).is_empty());
+    }
+
+    #[test]
+    fn a_program_running_from_a_folder_holds_it() {
+        let procs = vec!["/Users/me/.vscode/extensions/anthropic.claude-code-2.1.0/resources/claude".to_string()];
+        let ext = Path::new("/Users/me/.vscode/extensions");
+        assert!(runs_from(Some(&procs), &ext.join("anthropic.claude-code-2.1.0")).is_some());
+        assert!(runs_from(Some(&procs), &ext.join("anthropic.claude-code-2.0.0")).is_none());
+        assert!(runs_from(None, ext).is_some(), "an unreadable process list holds everything");
+    }
 }

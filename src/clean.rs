@@ -6,9 +6,13 @@ use crate::model::{Action, Item};
 use crate::platform::{self, move_to_trash};
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
+
+/// A log changed this recently is taken to be open in the program writing it.
+const STILL_WRITTEN: Duration = Duration::from_secs(600);
 
 pub enum Progress<'a> {
     Start(&'a Item),
@@ -56,6 +60,10 @@ fn apply(item: &Item, guard: &Guard) -> Result<()> {
             }
             first_err.map_or(Ok(()), Err)
         }
+        Action::Logs => {
+            guard.check_contents(&item.path)?;
+            empty_logs(&item.path)
+        }
         Action::Trash => {
             guard.check_pick(&item.path)?;
             platform::stop_login_item(&item.path);
@@ -96,9 +104,92 @@ pub fn reason(stderr: &[u8]) -> String {
         .map_or_else(|| "no error output".to_string(), |l| (*l).to_string())
 }
 
+/// Old logs are deleted, ones still being written are cut to nothing, folders inside are emptied
+/// the same way (and removed once empty). Links are removed, never followed.
+fn empty_logs(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path)?.is_file() {
+        return cut(path);
+    }
+    let mut first_err = None;
+    for entry in fs::read_dir(path)?.flatten() {
+        let path = entry.path();
+        let result = match entry.file_type() {
+            Ok(t) if t.is_dir() => empty_logs(&path).map(|()| {
+                // Fails while something in it was only cut: then the folder stays.
+                let _ = fs::remove_dir(&path);
+            }),
+            Ok(t) if t.is_file() && still_written(&path) => cut(&path),
+            _ => remove(&path),
+        };
+        if let Err(e) = result {
+            first_err.get_or_insert(e);
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+fn still_written(path: &Path) -> bool {
+    fs::symlink_metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < STILL_WRITTEN)
+}
+
+/// Cuts a file to nothing, where it is: the program writing it keeps its handle and goes on, at
+/// the new end if it appends (loggers do), else at its old offset, after a hole that takes no
+/// disk space. Either way the space comes back now, not when the program quits. Checked to be the very file that was looked at, so a link swapped in meanwhile
+/// can't redirect the cut.
+pub fn cut(path: &Path) -> Result<()> {
+    let before = fs::symlink_metadata(path)?;
+    anyhow::ensure!(before.is_file(), "{} is not a plain file", path.display());
+    let file = OpenOptions::new().write(true).open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    anyhow::ensure!(platform::same_file(&before, &file.metadata()?), "{} changed while being cut", path.display());
+    file.set_len(0).with_context(|| format!("cannot cut {}", path.display()))
+}
+
 /// `remove_dir_all` does not follow symlinks, so a link inside is removed, not its target.
 fn remove(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
         .with_context(|| format!("cannot remove {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempHome;
+    use std::fs::File;
+    use std::time::SystemTime;
+
+    fn age(path: &Path, secs: u64) {
+        let then = SystemTime::now() - Duration::from_secs(secs);
+        File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn a_log_still_written_is_cut_an_old_one_deleted() {
+        let home = TempHome::new("logs");
+        let old = home.file("logs/old.log", 100);
+        let now = home.file("logs/now.log", 100);
+        let nested = home.file("logs/20261216/window1/renderer.log", 100);
+        age(&old, 3600);
+        age(&nested, 3600);
+        empty_logs(&home.path().join("logs")).unwrap();
+        assert!(!old.exists());
+        assert_eq!(fs::metadata(&now).unwrap().len(), 0, "kept where its writer has it open");
+        assert!(!home.path().join("logs/20261216").exists(), "an emptied folder goes");
+        assert!(home.path().join("logs").is_dir(), "the folder itself stays");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_is_removed_never_followed() {
+        let home = TempHome::new("logs-link");
+        let target = home.file("Documents/notes.txt", 100);
+        home.dir("logs");
+        std::os::unix::fs::symlink(&target, home.path().join("logs/now.log")).unwrap();
+        empty_logs(&home.path().join("logs")).unwrap();
+        assert_eq!(fs::metadata(&target).unwrap().len(), 100);
+        assert!(cut(&home.path().join("logs")).is_err(), "a folder is not cut");
+        std::os::unix::fs::symlink(&target, home.path().join("link.log")).unwrap();
+        assert!(cut(&home.path().join("link.log")).is_err());
+        assert_eq!(fs::metadata(&target).unwrap().len(), 100);
+    }
 }

@@ -40,7 +40,7 @@ impl History {
         let Some(Ok(mut file)) = self.file.as_ref().map(Mutex::lock) else { return };
         let what = match &item.action {
             Action::Remove | Action::RemovePicked => "deleted",
-            Action::Empty | Action::AdminEmpty => "emptied",
+            Action::Empty | Action::AdminEmpty | Action::Logs => "emptied",
             Action::Trash => "trashed",
             Action::Forget(_) => "forgot permissions",
             Action::Run { .. } => "cleaned by its tool",

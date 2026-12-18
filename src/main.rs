@@ -2,6 +2,7 @@
 
 mod clean;
 mod diy;
+mod growth;
 mod guard;
 mod history;
 mod logo;
@@ -16,6 +17,7 @@ mod testing;
 mod trace;
 mod ui;
 mod uninstall;
+mod watch;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -102,6 +104,18 @@ enum Cmd {
         #[arg(long)]
         risky: bool,
     },
+    /// See free space, what grows and which program writes it, while it happens.
+    ///
+    /// For a disk that fills up by itself (an app logging every second). Offers to cut a log
+    /// that keeps growing; nothing goes without a yes. Ctrl-C stops it.
+    Watch {
+        /// Seconds between looks.
+        #[arg(long, default_value_t = 10, value_name = "SECS", value_parser = clap::value_parser!(u64).range(2..=3600))]
+        every: u64,
+        /// Stop after this many seconds and sum up (for scripts and AI agents).
+        #[arg(long = "for", value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..))]
+        stop_after: Option<u64>,
+    },
     /// Teach your AI agents (Claude Code, Codex, ...) to use pureko safely.
     Skill {
         /// Take the skill away again.
@@ -111,7 +125,13 @@ enum Cmd {
 }
 
 const DEV: [Category; 1] = [Category::Dev];
-const JUNK: [Category; 6] = [Category::Cache, Category::App, Category::System, Category::Browser, Category::Trash, Category::Installers];
+const JUNK: [Category; 7] =
+    [Category::Cache, Category::App, Category::System, Category::Browser, Category::Trash, Category::Installers, Category::Leftovers];
+
+/// Leftovers are of apps, which only a Mac lists so far.
+fn on_this_system(of: &[Category]) -> Vec<Category> {
+    of.iter().copied().filter(|c| platform::HAS_APPS || *c != Category::Leftovers).collect()
+}
 
 /// Uninstalling and tracing apps only exist on a Mac so far.
 fn no_apps_yet(what: &str) -> Result<()> {
@@ -193,6 +213,15 @@ fn run() -> Result<()> {
         }
         Some(Cmd::Trash { targets, risky }) => return env.remove(targets, ui::Fate::Trash, *risky),
         Some(Cmd::Delete { targets, risky }) => return env.remove(targets, ui::Fate::Delete, *risky),
+        Some(Cmd::Watch { every, stop_after }) => {
+            let opts = watch::Options {
+                every: Duration::from_secs(*every),
+                stop_after: stop_after.map(Duration::from_secs),
+                ask: env.interactive && !env.cli.dry_run,
+                interactive: env.interactive,
+            };
+            return watch::run(&env.home, &env.guard(), &opts);
+        }
         Some(Cmd::Skill { .. }) => return Ok(()),
         None if screens && env.cli.only.is_empty() => return env.menu(),
         None => env.clean(&env.categories(&Category::ALL), None, false)?,
@@ -206,7 +235,7 @@ fn run() -> Result<()> {
 impl Env {
     /// `-o` narrows a screen's categories; it never adds ones from another screen.
     fn categories(&self, of: &[Category]) -> Vec<Category> {
-        if self.cli.only.is_empty() { of.to_vec() } else { of.iter().copied().filter(|c| self.cli.only.contains(c)).collect() }
+        on_this_system(of).into_iter().filter(|c| self.cli.only.is_empty() || self.cli.only.contains(c)).collect()
     }
 
     fn need_screen(&self, screens: bool) -> Result<()> {
@@ -222,10 +251,17 @@ impl Env {
         platform::free_space(&self.home)
     }
 
+    /// What grew fast since the last run, from what these scans measured (see `growth`).
+    fn growth(&self, streams: &mut [&mut Stream]) {
+        let seen = streams.iter_mut().flat_map(|s| s.sizes()).collect();
+        growth::print(&growth::check(&self.home, seen), &self.home);
+    }
+
     /// The first screen. Both scans start right away, so their sizes are there when you look.
     fn menu(&self) -> Result<()> {
         let mut dev = Stream::start(Arc::clone(&self.ctx), &DEV);
-        let mut junk = Stream::start(Arc::clone(&self.ctx), &JUNK);
+        let junk_categories = on_this_system(&JUNK);
+        let mut junk = Stream::start(Arc::clone(&self.ctx), &junk_categories);
         let mut cursor = 0;
         let mut intro = true;
         loop {
@@ -235,16 +271,20 @@ impl Env {
             };
             let flow = match mode {
                 Mode::Dev => self.clean(&DEV, Some(&mut dev), true)?,
-                Mode::Junk => self.clean(&JUNK, Some(&mut junk), true)?,
+                Mode::Junk => self.clean(&junk_categories, Some(&mut junk), true)?,
                 Mode::Uninstall => self.uninstall(true)?,
                 Mode::Diy => self.diy(&self.home, true)?,
             };
             match flow {
                 Flow::Back => {}
                 Flow::Quit => break,
-                Flow::Finished => return Ok(()),
+                Flow::Finished => {
+                    self.growth(&mut [&mut dev, &mut junk]);
+                    return Ok(());
+                }
             }
         }
+        self.growth(&mut [&mut dev, &mut junk]);
         println!("Nothing deleted. 🐟");
         Ok(())
     }
@@ -262,16 +302,23 @@ impl Env {
         if self.interactive && !self.cli.yes && !self.cli.dry_run {
             return match ui::choose(stream, categories, self.free(), self.home.clone(), back)? {
                 Exit::Done(choice) => {
-                    self.execute(choice.clean, &choice.waiting)?;
-                    Ok(Flow::Finished)
+                    // Compared before cleaning: after it, what went is measured as empty.
+                    let grown = growth::check(&self.home, stream.sizes());
+                    let done = self.execute(choice.clean, &choice.waiting);
+                    growth::print(&grown, &self.home);
+                    done.map(|()| Flow::Finished)
                 }
                 Exit::Back => Ok(Flow::Back),
-                Exit::Quit => Ok(Flow::Quit),
+                Exit::Quit => {
+                    self.growth(&mut [stream]);
+                    Ok(Flow::Quit)
+                }
             };
         }
 
         status_line("scanning…");
         let mut items = stream.collect();
+        let grown = growth::check(&self.home, stream.sizes());
         // Without a terminal sudo can't ask for a password, so these would only fail.
         for item in items.iter_mut().filter(|i| matches!(i.action, Action::AdminEmpty)) {
             item.blocked.get_or_insert_with(|| "needs sudo: run pureko in a terminal".to_string());
@@ -279,10 +326,12 @@ impl Env {
         clear_line();
         if items.is_empty() {
             println!("Nothing to clean. 🐟");
+            growth::print(&grown, &self.home);
             return Ok(Flow::Finished);
         }
         print_blocked(&items);
         print_preview(&items);
+        growth::print(&grown, &self.home);
         if !self.cli.yes {
             if !self.cli.dry_run {
                 println!("\nNot a terminal: preview only. Run `pureko --yes` to clean everything above.");
@@ -364,7 +413,7 @@ impl Env {
         let guard = self.guard();
         let count = chosen.len();
         let jobs = self.cli.jobs.map_or_else(|| std::thread::available_parallelism().map_or(4, usize::from), usize::from);
-        let state = Mutex::new(Live { done: 0, running: Vec::new(), asked_sudo: false });
+        let state = Mutex::new(Live { done: 0, running: Vec::new(), asked_sudo: false, freed: Vec::new() });
         let history = history::History::open(&self.home, self.interactive);
         let failures = clean::run(&chosen, &guard, &history, jobs, |p| {
             let Ok(mut s) = state.lock() else { return };
@@ -379,6 +428,9 @@ impl Env {
                 }
                 clean::Progress::Done(item, error) => {
                     s.done += 1;
+                    if error.is_none() {
+                        s.freed.push(item.path.clone());
+                    }
                     s.running.retain(|l| *l != item.label);
                     clear_line();
                     match error {
@@ -391,6 +443,9 @@ impl Env {
             status_line(&format!("[{}/{count}] {} running: {running}", s.done, s.running.len()));
         });
         clear_line();
+        if let Ok(live) = state.into_inner() {
+            growth::cleaned(&self.home, &live.freed);
+        }
 
         let done = count - failures;
         if chosen.iter().all(|i| matches!(i.action, Action::Trash)) {
@@ -419,6 +474,8 @@ struct Live {
     done: usize,
     running: Vec<String>,
     asked_sudo: bool,
+    /// What went without an error: measured as empty from now on (see `growth`).
+    freed: Vec<PathBuf>,
 }
 
 fn print_preview(items: &[Item]) {
@@ -430,8 +487,12 @@ fn print_preview(items: &[Item]) {
         }
         println!("{item}");
     }
-    let total: u64 = items.iter().filter(|i| i.blocked.is_none() && i.category.preselect()).map(|i| i.bytes).sum();
-    println!("\nTotal: up to {} (installers are listed, but only cleaned when picked)", human(total));
+    let (auto, picked): (Vec<&Item>, Vec<&Item>) = items.iter().filter(|i| i.blocked.is_none()).partition(|i| i.category.preselect());
+    let sum = |v: &[&Item]| human(v.iter().map(|i| i.bytes).sum());
+    match picked.is_empty() {
+        true => println!("\nTotal: up to {}", sum(&auto)),
+        false => println!("\nTotal: up to {}, plus {} you pick yourself (never cleaned by --yes)", sum(&auto), sum(&picked)),
+    }
 }
 
 fn print_blocked(items: &[Item]) {
