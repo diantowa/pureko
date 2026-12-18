@@ -27,6 +27,33 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # Performance budgets on macOS and Linux: `check` <= 5 MB RSS and <= 200 ms, scan <= 50 MB RSS.
+      - if: runner.os != 'Windows'
+        name: Performance budget
+        run: |
+          cargo build --release --locked
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          HOME="$tmp" ./target/release/pureko check --json >/dev/null
+          if [ "$(uname -s)" = "Darwin" ]; then
+            out=$(HOME="$tmp" /usr/bin/time -l ./target/release/pureko check --json 2>&1 >/dev/null)
+            rss=$(printf '%s\n' "$out" | awk '/maximum resident set size/{print $1}')
+            real=$(printf '%s\n' "$out" | awk '/real/{print $1}')
+            echo "check: rss=${rss}B real=${real}s"
+            test "$rss" -le 5242880 || { echo "check RSS exceeded 5 MB: $rss"; exit 1; }
+            awk -v r="$real" 'BEGIN{exit !(r <= 0.20)}' || { echo "check took > 200 ms: ${real}s"; exit 1; }
+            scan_rss=$(HOME="$tmp" /usr/bin/time -l ./target/release/pureko junk -n --only cache,app 2>&1 >/dev/null | awk '/maximum resident set size/{print $1}')
+            echo "scan: rss=${scan_rss}B"
+            test "$scan_rss" -le 52428800 || { echo "scan RSS exceeded 50 MB: $scan_rss"; exit 1; }
+          else
+            out=$(HOME="$tmp" /usr/bin/time -v ./target/release/pureko check --json 2>&1 >/dev/null)
+            rss_kb=$(printf '%s\n' "$out" | awk -F': ' '/Maximum resident set size/{print $2}')
+            echo "check: rss=${rss_kb}KB"
+            test "$rss_kb" -le 5120 || { echo "check RSS exceeded 5 MB: ${rss_kb}KB"; exit 1; }
+            scan_kb=$(HOME="$tmp" /usr/bin/time -v ./target/release/pureko junk -n --only cache,app 2>&1 >/dev/null | awk -F': ' '/Maximum resident set size/{print $2}')
+            echo "scan: rss=${scan_kb}KB"
+            test "$scan_kb" -le 51200 || { echo "scan RSS exceeded 50 MB: ${scan_kb}KB"; exit 1; }
+          fi
       # What the release ships for Linux: one static binary, linked by Rust's own lld.
       - if: runner.os == 'Linux'
         env:

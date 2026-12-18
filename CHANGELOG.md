@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `pureko check` (`--json`, `--hook`), `pureko skill --hook`, and `pureko cut <file> --yes`:
+  - `pureko check` runs sequentially without rayon or `lsof` (under 5 MB RSS and 200 ms), stays
+    silent when everything is normal, and flags low free disk space, huge actively-written logs or
+    pending monitor alerts.
+  - `pureko skill --hook` (opt-in) adds a Claude Code `SessionStart` hook (`pureko check --hook`)
+    plus `permissions.ask` confirmation guardrails for destructive pureko commands to
+    `~/.claude/settings.json` while preserving all existing settings.
+  - `pureko cut <file> --yes` truncates a single actively-written log file to 0 bytes in place
+    (guarded to active log files only, TOCTOU-checked, logged in `history.log`).
 - Config, onboarding and `:` settings palette: settings live in `~/.config/pureko/config.toml`
   (`level` = `plain`/`technical`/`full`, `idle_days` = 7, `set_aside_days` = 3, `monitor`,
   `agent`), editable via `pureko config`, `pureko setup` (also shown once on first interactive

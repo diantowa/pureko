@@ -222,7 +222,7 @@ fn writer_in(place: &Path, prev: &Look, now: &Look) -> Option<String> {
 }
 
 /// A log by its name or its folder; never a database or a lock, which a program can't lose.
-fn is_log(path: &Path) -> bool {
+pub fn is_log(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_lowercase) else { return false };
     let data = [".db", "-wal", "-shm", "-journal", ".sqlite", ".sqlite3", ".ldb", ".lock", ".pid"].iter().any(|e| name.ends_with(e));
     let in_logs = path.parent().is_some_and(|p| {

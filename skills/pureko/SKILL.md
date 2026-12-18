@@ -16,7 +16,7 @@ what would go in plain language grouped by risk tier, and remove only what the u
 |---|---|
 | Free space: junk pureko recognises by itself | `pureko dev -n --json` · `pureko junk -n --json` (or `pureko -n --json --only …`) |
 | Remove something specific: an app, an app's leftovers, a file | `pureko trace <app> --json` → `pureko trash <target>...` / `pureko delete <target>...` |
-| The disk keeps filling by itself: find what writes | `pureko watch --for 60` |
+| The disk keeps filling by itself: find what writes | `pureko watch --for 60` · `pureko check --json` · `pureko cut <file> --yes` |
 | Check or change settings (`level`, `idle_days`, `set_aside_days`) | `pureko config` · `pureko config get level` · `pureko config <key> <value>` |
 | List, restore or purge set-aside sign-in data | `pureko restore --json` · `pureko restore <id>` · `pureko restore --purge` |
 | Check for or install a newer pureko release | `pureko update --check --json` → `pureko update` (after user agrees) |
@@ -131,9 +131,11 @@ path or `tcc:<bundle id>` (the privacy permissions macOS remembers: camera, scre
 14. **`pureko watch --for 60` finds the writer.** It is read-only for you: without a terminal it never
     cuts anything. Always pass `--for`; without it, it runs until Ctrl-C. Run it without asking, then
     report what grew and the program that `writes` it (shown on macOS and Linux, not on Windows).
-15. **The fix is the user's.** Suggest they quit, update or reconfigure that program, or cut the log
-    themselves with `! pureko watch` in their terminal, which asks before cutting. Never kill the
-    process, and never truncate or delete the log yourself.
+15. **Runaway active logs: explain → ask → `pureko cut <file> --yes`.** When `watch` or `check`
+    points to an actively written log file, explain what writes it and that cutting it empties what
+    was logged so far while letting the program keep running. Only after the user agrees, run
+    `pureko cut <file> --yes` (guarded to active log files only; never databases or old files, and
+    never kill the process or truncate files with shell redirection yourself).
 16. **`Held by deleted files still open`** is space the named programs keep after their files were
     deleted. It comes back when they quit. Nothing to clean: tell the user which program to restart.
 

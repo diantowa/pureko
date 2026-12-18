@@ -304,7 +304,9 @@ Not cleaned on purpose:
 | `pureko trace <app> [--json]` | everything an app keeps on this Mac, read only (macOS) |
 | `pureko trash <target>... [--yes]` | move to the Trash or Recycle Bin, undoable |
 | `pureko delete <target>... [--yes] [--risky]` | delete for good |
-| `pureko skill [--remove]` | set up, or take away, the skill for your AI agents |
+| `pureko skill [--hook \| --remove-hook \| --remove]` | set up, or take away, the skill and optional Claude Code SessionStart hook |
+| `pureko check [--json \| --hook]` | fast, low-memory disk health check (silent when normal) |
+| `pureko cut <file> [--yes]` | cut an actively-written log file to 0 bytes in place |
 | `pureko update [--check] [--version vX.Y.Z]` | check for or install a newer release (macOS and Linux) |
 | `pureko config [get <key> \| <key> <value>]` | view or change settings in `~/.config/pureko/config.toml` |
 | `pureko setup` | run the short guided setup (explanation level, AI agents, safety window) |
@@ -384,6 +386,11 @@ risk tier, prefer the Trash and ask before anything risky. `pureko skill` puts i
 (`~/.claude/skills`), Codex (`~/.codex/skills`) and agents reading `~/.agents/skills` look for it,
 for the ones you have; the installers run it for you. A skill folder you linked there yourself is
 left as it is.
+
+For Claude Code, `pureko skill --hook` (opt-in) also adds a fast `SessionStart` hook
+(`pureko check --hook`) and `permissions.ask` guardrails for destructive `pureko` commands
+(`delete`, `trash`, `cut`, `--yes`), preserving every existing setting in `~/.claude/settings.json`.
+`pureko skill --remove-hook` takes only the hook back out.
 
 ## Safety
 

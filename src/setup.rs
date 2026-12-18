@@ -58,7 +58,12 @@ fn ask_all(home: &Path, current: &Config) -> Result<Config> {
         let ans = prompt("   Install/update the pureko safety skill for them? [Y/n]: ")?;
         let yes = ans.is_empty() || matches!(ans.to_ascii_lowercase().as_str(), "y" | "yes");
         if yes {
-            skill::run(home, false)?;
+            let mut with_hook = false;
+            if home.join(".claude").is_dir() {
+                let hook_ans = prompt("   Also add Claude Code SessionStart disk check & `ask` guardrails? [Y/n]: ")?;
+                with_hook = hook_ans.is_empty() || matches!(hook_ans.to_ascii_lowercase().as_str(), "y" | "yes");
+            }
+            skill::run(home, false, with_hook, false)?;
             cfg.agent = true;
         }
     }

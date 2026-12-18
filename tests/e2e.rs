@@ -223,3 +223,54 @@ fn config_and_set_aside_restore_and_purge_work_end_to_end() {
     let empty_list = run(&["restore", "--json"]);
     assert!(String::from_utf8_lossy(&empty_list.stdout).contains("\"count\":0"));
 }
+
+#[test]
+fn check_cut_and_claude_hook_work_end_to_end() {
+    let home = fresh_home("e2e-stage4");
+    let no_tools = home.join("empty-bin");
+    fs::create_dir_all(&no_tools).unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/settings.json"), "{\"model\":\"claude-sonnet-4\"}\n").unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pureko"))
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &no_tools)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // `pureko check --json` succeeds and emits valid JSON.
+    let chk = run(&["check", "--json"]);
+    assert!(chk.status.success(), "check --json failed: {}", String::from_utf8_lossy(&chk.stderr));
+    let chk_out = String::from_utf8_lossy(&chk.stdout);
+    assert!(chk_out.contains("\"ok\":") && chk_out.contains("\"low_disk_gb\":10"), "unexpected check json:\n{chk_out}");
+
+    // `pureko check --hook` prints the hygiene reminder line.
+    let hook_out = run(&["check", "--hook"]);
+    assert!(hook_out.status.success());
+    assert!(String::from_utf8_lossy(&hook_out.stdout).contains("never write unbounded logs"));
+
+    // `pureko skill --hook` installs SKILL.md + SessionStart hook + ask rules, and `--remove-hook` cleans it up.
+    assert!(run(&["skill", "--hook"]).status.success());
+    let settings = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("pureko check --hook") && settings.contains("Bash(pureko cut*)"));
+    assert!(settings.contains("claude-sonnet-4"), "existing settings must stay");
+    assert!(run(&["skill", "--remove-hook"]).status.success());
+    let settings_after = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+    assert!(!settings_after.contains("pureko check --hook") && settings_after.contains("claude-sonnet-4"));
+
+    // `pureko cut` truncates an active log with --yes and refuses a database.
+    let live_log = home.join(".gemini/logs/live.log");
+    fill(&live_log, 4096);
+    let db = home.join(".gemini/logs/data.db");
+    fill(&db, 4096);
+    assert!(!run(&["cut", &db.display().to_string(), "--yes"]).status.success());
+    assert!(run(&["cut", &live_log.display().to_string(), "--yes"]).status.success());
+    assert_eq!(fs::metadata(&live_log).unwrap().len(), 0);
+}

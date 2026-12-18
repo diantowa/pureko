@@ -1,12 +1,14 @@
 //! pureko (プレコ, the pleco / ikan sapu-sapu): eats the junk off a dev machine's disk.
 
 mod aside;
+mod check;
 mod clean;
 mod config;
 mod diy;
 mod growth;
 mod guard;
 mod history;
+mod hook;
 mod json;
 mod logo;
 mod menu;
@@ -125,9 +127,27 @@ enum Cmd {
     },
     /// Teach your AI agents (Claude Code, Codex, ...) to use pureko safely.
     Skill {
-        /// Take the skill away again.
+        /// Take the skill (and Claude Code hook, if installed) away again.
         #[arg(long)]
         remove: bool,
+        /// Also install Claude Code's SessionStart check hook and `ask` permission guardrails.
+        #[arg(long, conflicts_with_all = ["remove", "remove_hook"])]
+        hook: bool,
+        /// Remove only the Claude Code hook and `ask` guardrails, keeping SKILL.md.
+        #[arg(long, conflicts_with = "remove")]
+        remove_hook: bool,
+    },
+    /// Fast, low-memory disk health check (silent when normal; `--json` or `--hook`).
+    Check {
+        /// Output a short session reminder + any alerts for Claude Code's SessionStart hook.
+        #[arg(long, conflicts_with = "json")]
+        hook: bool,
+    },
+    /// Cut an actively-written log file to 0 bytes in place so its writer keeps going.
+    Cut {
+        /// Path to the active log file to truncate.
+        #[arg(value_name = "FILE")]
+        file: String,
     },
     /// Check for a newer release, or download and install it (macOS and Linux).
     Update {
@@ -214,10 +234,11 @@ fn run() -> Result<()> {
                     | Cmd::Update { check: true, .. }
                     | Cmd::Config { .. }
                     | Cmd::Restore { target: None, all: false, purge: false }
+                    | Cmd::Check { hook: false }
             )
         )
     {
-        anyhow::bail!("--json is only for previews (pureko, dev, junk), trace, config, `restore` list, and `update --check`");
+        anyhow::bail!("--json is only for previews (pureko, dev, junk), trace, config, `restore` list, `check`, and `update --check`");
     }
     let home = platform::home()?;
     // Expire any past-due set-aside items opportunistically (no daemon; 1 stat when empty).
@@ -225,10 +246,19 @@ fn run() -> Result<()> {
 
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     match &cli.cmd {
-        Some(Cmd::Skill { remove }) => return skill::run(&home, *remove),
+        Some(Cmd::Skill { remove, hook, remove_hook }) => return skill::run(&home, *remove, *hook, *remove_hook),
         Some(Cmd::Update { check, version }) => return update::run(&home, *check, version.as_deref(), cli.json),
         Some(Cmd::Config { args }) => return config::run_cli(&home, args, cli.json),
         Some(Cmd::Setup) => return setup::run(&home, interactive),
+        Some(Cmd::Check { hook }) => {
+            let cfg = config::load(&home);
+            return check::run(&home, &cfg, cli.json, *hook);
+        }
+        Some(Cmd::Cut { file }) => {
+            let user_dir = platform::user_dir();
+            let guard = guard::Guard::new(&home, user_dir.as_deref());
+            return check::cut_cli(&home, file, &guard, cli.dry_run, cli.yes, interactive);
+        }
         Some(Cmd::Restore { target, all, purge }) => {
             let procs = if target.is_some() || *all { platform::processes() } else { None };
             return aside::run_cli(&home, target.as_deref(), *all, *purge, cli.dry_run, cli.yes, cli.json, interactive, procs.as_deref());
@@ -285,7 +315,15 @@ fn run() -> Result<()> {
             };
             return watch::run(&env.home, &env.guard(), &opts);
         }
-        Some(Cmd::Skill { .. } | Cmd::Update { .. } | Cmd::Config { .. } | Cmd::Setup | Cmd::Restore { .. }) => return Ok(()),
+        Some(
+            Cmd::Skill { .. }
+            | Cmd::Update { .. }
+            | Cmd::Config { .. }
+            | Cmd::Setup
+            | Cmd::Restore { .. }
+            | Cmd::Check { .. }
+            | Cmd::Cut { .. },
+        ) => return Ok(()),
         None if screens && env.cli.only.is_empty() => return env.menu(),
         None => env.clean(&env.categories(&Category::ALL), None, false)?,
     };

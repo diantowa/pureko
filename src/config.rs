@@ -47,13 +47,14 @@ pub struct Config {
     pub level: Level,
     pub idle_days: u64,
     pub set_aside_days: u64,
+    pub low_disk_gb: u64,
     pub monitor: bool,
     pub agent: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { level: Level::Plain, idle_days: 7, set_aside_days: 3, monitor: false, agent: false }
+        Self { level: Level::Plain, idle_days: 7, set_aside_days: 3, low_disk_gb: 10, monitor: false, agent: false }
     }
 }
 
@@ -121,6 +122,13 @@ pub fn parse(text: &str) -> Config {
                     cfg.set_aside_days = days;
                 }
             }
+            "low_disk_gb" => {
+                if let Ok(gb) = val.parse::<u64>()
+                    && (1..=500).contains(&gb)
+                {
+                    cfg.low_disk_gb = gb;
+                }
+            }
             "monitor" => {
                 if let Some(b) = parse_bool(val) {
                     cfg.monitor = b;
@@ -148,6 +156,8 @@ pub fn render(cfg: &Config) -> String {
          idle_days = {}\n\n\
          # Days to keep set-aside sign-in data before removing it automatically (1-30)\n\
          set_aside_days = {}\n\n\
+         # Warn when free disk space drops below this many GB (1-500)\n\
+         low_disk_gb = {}\n\n\
          # Scheduled disk monitor (managed via `pureko monitor`)\n\
          monitor = {}\n\n\
          # AI agent integration set up during `pureko setup`\n\
@@ -155,6 +165,7 @@ pub fn render(cfg: &Config) -> String {
         cfg.level.as_str(),
         cfg.idle_days,
         cfg.set_aside_days,
+        cfg.low_disk_gb,
         cfg.monitor,
         cfg.agent,
     )
@@ -187,9 +198,10 @@ pub fn get_key(cfg: &Config, key: &str) -> Result<String> {
         "level" => Ok(cfg.level.as_str().to_string()),
         "idle_days" => Ok(cfg.idle_days.to_string()),
         "set_aside_days" => Ok(cfg.set_aside_days.to_string()),
+        "low_disk_gb" => Ok(cfg.low_disk_gb.to_string()),
         "monitor" => Ok(cfg.monitor.to_string()),
         "agent" => Ok(cfg.agent.to_string()),
-        _ => bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, monitor, agent)"),
+        _ => bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, low_disk_gb, monitor, agent)"),
     }
 }
 
@@ -209,13 +221,18 @@ pub fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
             ensure!((1..=30).contains(&days), "set_aside_days must be between 1 and 30");
             cfg.set_aside_days = days;
         }
+        "low_disk_gb" => {
+            let gb: u64 = value.trim().parse().with_context(|| format!("invalid low_disk_gb `{value}` (expected 1-500)"))?;
+            ensure!((1..=500).contains(&gb), "low_disk_gb must be between 1 and 500");
+            cfg.low_disk_gb = gb;
+        }
         "monitor" => {
             cfg.monitor = parse_bool(value).with_context(|| format!("invalid monitor `{value}` (use: true, false)"))?;
         }
         "agent" => {
             cfg.agent = parse_bool(value).with_context(|| format!("invalid agent `{value}` (use: true, false)"))?;
         }
-        _ => bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, monitor, agent)"),
+        _ => bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, low_disk_gb, monitor, agent)"),
     }
     Ok(())
 }
@@ -228,12 +245,13 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
             let file = path(home);
             if as_json {
                 println!(
-                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"set_aside_days\":{},\"monitor\":{},\"agent\":{}}}",
+                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"set_aside_days\":{},\"low_disk_gb\":{},\"monitor\":{},\"agent\":{}}}",
                     json::string(&file.display().to_string()),
                     file.is_file(),
                     json::string(cfg.level.as_str()),
                     cfg.idle_days,
                     cfg.set_aside_days,
+                    cfg.low_disk_gb,
                     cfg.monitor,
                     cfg.agent,
                 );
@@ -242,6 +260,7 @@ pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
                 println!("  level          = {}", cfg.level.as_str());
                 println!("  idle_days      = {}", cfg.idle_days);
                 println!("  set_aside_days = {}", cfg.set_aside_days);
+                println!("  low_disk_gb    = {}", cfg.low_disk_gb);
                 println!("  monitor        = {}", cfg.monitor);
                 println!("  agent          = {}", cfg.agent);
             }
@@ -327,7 +346,7 @@ agent = true
 future_key = "ignored"
 "#;
         let cfg = parse(input);
-        assert_eq!(cfg, Config { level: Level::Technical, idle_days: 14, set_aside_days: 5, monitor: true, agent: true });
+        assert_eq!(cfg, Config { level: Level::Technical, idle_days: 14, set_aside_days: 5, low_disk_gb: 10, monitor: true, agent: true });
         assert_eq!(parse(&render(&cfg)), cfg);
     }
 
@@ -351,7 +370,7 @@ future_key = "ignored"
         // Write directly via path inside TempHome (ignoring any XDG_CONFIG_HOME in test env).
         let file = home.path().join(".config/pureko/config.toml");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let cfg = Config { level: Level::Full, idle_days: 10, set_aside_days: 2, monitor: false, agent: true };
+        let cfg = Config { level: Level::Full, idle_days: 10, set_aside_days: 2, low_disk_gb: 15, monitor: false, agent: true };
         fs::write(&file, render(&cfg)).unwrap();
         assert_eq!(parse(&fs::read_to_string(&file).unwrap()), cfg);
     }

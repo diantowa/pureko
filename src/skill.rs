@@ -1,6 +1,7 @@
 //! `pureko skill`: puts the agent skill, built into this binary, where AI agents look for it, so
 //! the skill always matches the commands of the pureko that installed it.
 
+use crate::hook::{self, HookOutcome};
 use crate::model::tilde;
 use anyhow::{Context, Result, bail};
 use std::fs::{self, OpenOptions};
@@ -28,7 +29,17 @@ enum Outcome {
     Absent,
 }
 
-pub fn run(home: &Path, remove: bool) -> Result<()> {
+pub fn run(home: &Path, remove: bool, with_hook: bool, remove_hook: bool) -> Result<()> {
+    if remove_hook {
+        let shown = tilde(&home.join(".claude/settings.json"), home);
+        match hook::remove_claude(home)? {
+            HookOutcome::Removed => println!("  ✓ Claude Code hook     {shown}  removed"),
+            HookOutcome::Absent | HookOutcome::NoClaude => println!("  · Claude Code hook     {shown}  not there"),
+            _ => {}
+        }
+        return Ok(());
+    }
+
     let mut found = false;
     for (agent, folder) in AGENTS {
         if !home.join(folder).is_dir() {
@@ -48,10 +59,27 @@ pub fn run(home: &Path, remove: bool) -> Result<()> {
         };
         println!("  {mark} {agent:<20} {shown}{note}");
     }
+    if remove {
+        let shown = tilde(&home.join(".claude/settings.json"), home);
+        if hook::remove_claude(home)? == HookOutcome::Removed {
+            println!("  ✓ {:<20} {shown}  hook removed", "Claude Code hook");
+        }
+    } else if with_hook {
+        let shown = tilde(&home.join(".claude/settings.json"), home);
+        match hook::install_claude(home)? {
+            HookOutcome::Installed => println!("  ✓ {:<20} {shown}  SessionStart hook + ask guardrails", "Claude Code hook"),
+            HookOutcome::Current => println!("  · {:<20} {shown}  already up to date", "Claude Code hook"),
+            HookOutcome::NoClaude => println!("  · {:<20} ~/.claude not found, skipped", "Claude Code hook"),
+            _ => {}
+        }
+    }
     if !found {
         println!("No AI agent found (~/.claude, ~/.codex or ~/.agents): nothing to set up.");
     } else if !remove {
         println!("\nAgents read it next time they start: it teaches them to preview, show you the list and ask first.");
+        if !with_hook && home.join(".claude").is_dir() {
+            println!("Optional: run `pureko skill --hook` to also add Claude Code's SessionStart check & `ask` guardrails.");
+        }
     }
     Ok(())
 }
