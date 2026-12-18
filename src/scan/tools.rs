@@ -1,22 +1,17 @@
-//! What developer tools leave behind as they update: editor extensions a newer version replaced,
-//! old builds of an editor's remote server, and the logs and recordings AI agents write. All in
-//! the home folder, in the same places on every system.
-
 use super::{Ctx, children, is_real_dir, json_pairs, leftovers, runs_from};
 use crate::model::{Action, Category, Item, tilde};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// AI agents' folders in the home folder, and what they write that nobody reads back: looked
-/// for in the folder itself and one level down (`~/.gemini/antigravity-cli/log`).
 const AGENT_LOGS: [(&str, &[&str]); 2] = [(".gemini", &["log", "logs", "browser_recordings"]), (".codex", &["log"])];
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
-    let dot_dirs: Vec<(String, PathBuf)> =
-        children(&ctx.home).into_iter().filter(|(name, path)| name.starts_with('.') && is_real_dir(path)).collect();
     let mut items = Vec::new();
-    for (name, dir) in &dot_dirs {
+    for (name, dir) in children(&ctx.home) {
+        if !name.starts_with('.') || !is_real_dir(&dir) {
+            continue;
+        }
         let editor = name.trim_start_matches('.');
         items.extend(old_extensions(ctx, editor, &dir.join("extensions")));
         if name.ends_with("-server") {
@@ -28,16 +23,11 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     items
 }
 
-/// Editors built on VS Code keep extensions in `~/.<editor>/extensions` (their remote servers in
-/// `~/.<editor>-server/extensions`), list the ones in use in `extensions.json`, and name the ones
-/// a newer version replaced in `.obsolete`, to delete at their next start. A folder named there
-/// and no longer listed is one the editor itself gave up on; it waits while a program runs from
-/// it (an extension's own binary keeps running until the editor reloads).
 fn old_extensions(ctx: &Ctx, editor: &str, dir: &Path) -> Vec<Item> {
     let (Ok(listed), Ok(obsolete)) = (fs::read_to_string(dir.join("extensions.json")), fs::read_to_string(dir.join(".obsolete"))) else {
         return Vec::new();
     };
-    // `relativeLocation` since 2022; older editors only write the full `path`.
+    // relativeLocation since 2022; older VS Code-based editors only write full path.
     let in_use: Vec<&str> = json_pairs(&listed)
         .into_iter()
         .filter_map(|(key, value)| match key {
@@ -49,60 +39,63 @@ fn old_extensions(ctx: &Ctx, editor: &str, dir: &Path) -> Vec<Item> {
     let old: Vec<Item> = json_pairs(&obsolete)
         .into_iter()
         .filter(|(folder, value)| *value == "true" && !in_use.contains(folder) && is_plain_name(folder))
-        .map(|(folder, _)| dir.join(folder))
-        .filter(|path| is_real_dir(path))
-        .map(|path| {
-            let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let ext = extension_name(&folder);
-            let mut item = Item::new(Category::App, format!("{editor} · {ext}"), path.clone(), Action::Remove)
+        .filter_map(|(folder, _)| {
+            let path = dir.join(folder);
+            if !is_real_dir(&path) {
+                return None;
+            }
+            let ext = extension_name(folder);
+            let blocked = runs_from(ctx.procs.as_deref(), &path);
+            let mut item = Item::new(Category::App, format!("{editor} · {ext}"), path, Action::Remove)
                 .with_detail("old version, replaced")
                 .with_explain(
                     format!("Replaced {editor} extension ({ext})"),
                     format!("Marked obsolete by {editor} after a newer version was installed."),
                     "Not needed; the newer version is already installed.",
                 );
-            item.blocked = runs_from(ctx.procs.as_deref(), &path);
-            item
+            item.blocked = blocked;
+            Some(item)
         })
         .collect();
-    // The editor itself is gone: all its extensions are a leftover, listed whole there. Asked
-    // only now, as finding out takes a Spotlight search.
+    // Defer the Spotlight-backed leftovers check until obsolete extensions are actually found.
     if !old.is_empty() && leftovers::kept_by_gone(ctx, dir) {
         return Vec::new();
     }
     old
 }
 
-/// Remote editing (SSH, WSL, containers) installs a server build per editor version and never
-/// removes the old ones. The newest stays, and any a program still runs from.
 fn old_servers(ctx: &Ctx, editor: &str, dir: &Path) -> Vec<Item> {
-    let mut builds: Vec<(SystemTime, PathBuf)> = children(dir)
+    let mut builds: Vec<(SystemTime, String, PathBuf)> = children(dir)
         .into_iter()
-        .filter(|(_, path)| is_real_dir(path))
-        .filter_map(|(_, path)| Some((fs::symlink_metadata(&path).and_then(|m| m.modified()).ok()?, path)))
+        .filter_map(|(name, path)| {
+            let meta = fs::symlink_metadata(&path).ok()?;
+            meta.is_dir().then(|| meta.modified().ok()).flatten().map(|m| (m, name, path))
+        })
         .collect();
     builds.sort();
     builds.pop();
+    if builds.is_empty() {
+        return Vec::new();
+    }
+    let detail = tilde(dir, &ctx.home);
     builds
         .into_iter()
-        .map(|(_, path)| {
-            let build = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        .map(|(_, build, path)| {
             let short: String = build.chars().take(20).collect();
-            let mut item = Item::new(Category::App, format!("{editor} · old build {short}"), path.clone(), Action::Remove)
-                .with_detail(tilde(dir, &ctx.home))
+            let blocked = runs_from(ctx.procs.as_deref(), &path);
+            let mut item = Item::new(Category::App, format!("{editor} · old build {short}"), path, Action::Remove)
+                .with_detail(detail.clone())
                 .with_explain(
                     format!("Old {editor} remote server build"),
                     format!("Left behind after {editor} updated its remote server (SSH/WSL/container); the newest build stays."),
                     "Re-downloaded automatically if an older client ever connects.",
                 );
-            item.blocked = runs_from(ctx.procs.as_deref(), &path);
+            item.blocked = blocked;
             item
         })
         .collect()
 }
 
-/// The logs and browser recordings AI agents keep writing, emptied as a whole. One that writes
-/// every second is how an agent fills a disk in a day.
 fn agent_logs(ctx: &Ctx) -> Vec<Item> {
     agent_log_dirs(&ctx.home)
         .into_iter()
@@ -119,28 +112,28 @@ fn agent_logs(ctx: &Ctx) -> Vec<Item> {
         .collect()
 }
 
-/// Every folder of agent logs there is, with a label: `antigravity-cli · log`.
 pub fn agent_log_dirs(home: &Path) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
+    let mut check = |owner: &str, dir: &Path, names: &[&str]| {
+        for name in names {
+            let path = dir.join(name);
+            if is_real_dir(&path) {
+                found.push((format!("{owner} · {}", name.replace('_', " ")), path));
+            }
+        }
+    };
     for (agent, names) in AGENT_LOGS {
         let root = home.join(agent);
-        let mut dirs = vec![root.clone()];
-        dirs.extend(children(&root).into_iter().filter(|(_, path)| is_real_dir(path)).map(|(_, path)| path));
-        for dir in dirs {
-            let owner = dir.file_name().map(|n| n.to_string_lossy().trim_start_matches('.').to_string()).unwrap_or_default();
-            for name in names {
-                let path = dir.join(name);
-                if is_real_dir(&path) {
-                    found.push((format!("{owner} · {}", name.replace('_', " ")), path));
-                }
+        check(agent.trim_start_matches('.'), &root, names);
+        for (name, dir) in children(&root) {
+            if is_real_dir(&dir) {
+                check(name.trim_start_matches('.'), &dir, names);
             }
         }
     }
     found
 }
 
-/// `anthropic.claude-code-2.1.216-darwin-arm64` → `anthropic.claude-code 2.1.216`: the
-/// extension and its version, without the platform it was built for.
 fn extension_name(folder: &str) -> String {
     let at = folder.char_indices().find(|&(i, c)| c == '-' && folder[i + 1..].starts_with(|d: char| d.is_ascii_digit()));
     match at {
@@ -152,7 +145,7 @@ fn extension_name(folder: &str) -> String {
     }
 }
 
-/// One folder name, nothing that climbs out of the folder it is joined to.
+// Reject path traversal or drive prefixes from untrusted .obsolete keys.
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
 }

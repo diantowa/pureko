@@ -1,11 +1,6 @@
-//! Leftovers of apps that are gone: what an app you deleted still keeps in ~/Library. macOS only
-//! (`platform::HAS_APPS`).
-//!
-//! That no app claims a folder proves little: command-line tools, helpers and macOS itself keep
-//! folders no app is named after. So a leftover needs positive evidence: a bundle id
-//! (`com.vendor.app`) in a place only apps write to, that no app has anywhere Spotlight looks,
-//! in the Applications folders, inside another app or among what runs right now. What else the
-//! app kept is then found the way `trace` finds it, by that id and the app's name.
+//! Uninstalled macOS app leftovers (`platform::HAS_APPS`).
+//! Requires positive bundle-id evidence in app-only ~/Library dirs not claimed by any installed,
+//! nested, or running app—because CLI tools, helpers, and macOS itself keep unowned Library folders.
 
 use super::{Ctx, login};
 use crate::model::{Action, Category, Item, Risk, SIGNED_OUT_ON_REINSTALL};
@@ -13,17 +8,15 @@ use crate::platform::HAS_APPS;
 use crate::trace::{Who, library};
 use crate::uninstall::bundle_id;
 use rayon::prelude::*;
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where, in ~/Library, only an app writes under its bundle id.
 const EVIDENCE: [&str; 5] = ["Preferences", "Saved Application State", "Containers", "HTTPStorages", "WebKit"];
-
-/// What those places add to the id: `com.foo.app.plist`.
 const SUFFIXES: [&str; 3] = [".plist", ".savedState", ".binarycookies"];
-
-/// Ids of libraries many apps embed, never an app of their own.
 const LIBRARIES: [&str; 8] = [
     "com.apple.",
     "org.sparkle-project.",
@@ -35,12 +28,9 @@ const LIBRARIES: [&str; 8] = [
     "com.google.keystone.",
 ];
 
-/// Places in your home folder outside ~/Library, each with what it holds.
 type Extra = &'static [(&'static str, &'static str)];
 
-/// Apps whose bundle id doesn't carry the name their folders use, and what they keep in your
-/// home folder outside ~/Library (only what the app alone uses: `~/.cursor` also holds the
-/// state of the `cursor-agent` command, its `extensions` only the editor's).
+// Extra home dirs must be editor-only (e.g. ~/.cursor also holds cursor-agent state, so only extensions).
 const KNOWN: [(&str, &str, Extra); 8] = [
     ("com.todesktop.230313mzl4w4u92", "Cursor", &[(".cursor/extensions", "extensions")]),
     ("com.microsoft.VSCode", "Code", &[(".vscode/extensions", "extensions")]),
@@ -52,11 +42,9 @@ const KNOWN: [(&str, &str, Extra); 8] = [
     ("us.zoom.xos", "zoom.us", &[]),
 ];
 
-/// Last parts of an id that say what kind of app it is, not which.
 const GENERIC: [&str; 12] =
     ["app", "application", "desktop", "mac", "macos", "osx", "client", "browser", "helper", "agent", "service", "chat"];
 
-/// Where an app's own helpers, extensions and services sit inside it.
 const NESTED: [&str; 8] = [
     "Contents/Frameworks",
     "Contents/Helpers",
@@ -68,18 +56,12 @@ const NESTED: [&str; 8] = [
     "Contents/Library/SystemExtensions",
 ];
 
-/// Apps that are gone but still keep something, worked out once per scan: the leftovers scanner
-/// lists what they keep, and the app scanner leaves those things to it.
 pub struct Gone {
-    /// Every app that is still here.
     mine: Who,
-    /// The bundle ids of the apps that are gone, helpers folded into their app.
     roots: Vec<String>,
 }
 
 impl Ctx {
-    /// What `Gone` found, worked out on first use. `None` where gone can't be told from
-    /// elsewhere (no Spotlight, no process list), and on systems without app bundles.
     fn gone(&self) -> Option<&Gone> {
         self.gone.get_or_init(|| find_gone(self)).as_ref()
     }
@@ -94,8 +76,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
         let mut places = library(&who, &ctx.home);
         places.extend(extra.iter().map(|(rel, kind)| (ctx.home.join(rel), *kind)));
         for (path, kind) in places {
-            // Shared with an app that is still here, or not a real folder of its own: leave it.
-            let entry = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let entry = path.file_name().map_or(Cow::Borrowed(""), OsStr::to_string_lossy);
             if mine.owns(&entry) || !fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
                 continue;
             }
@@ -108,23 +89,21 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
             );
         }
     }
-    // Cookies or a saved password in there: installing the app again means signing in again.
     items.par_iter_mut().filter(|item| login::signed_in(&item.path)).for_each(|item| item.risk = Risk::Costs(SIGNED_OUT_ON_REINSTALL));
     items
 }
 
-/// Whether `path` is something an app that is gone keeps outside ~/Library
-/// (`~/.cursor/extensions`): listed whole with its leftovers, so nowhere else piece by piece.
 pub fn kept_by_gone(ctx: &Ctx, path: &Path) -> bool {
+    let Ok(rel_path) = path.strip_prefix(&ctx.home) else { return false };
+    let Some((id, ..)) = KNOWN.iter().find(|(_, _, extra)| extra.iter().any(|(rel, _)| Path::new(rel) == rel_path)) else {
+        return false;
+    };
     let Some(gone) = ctx.gone() else { return false };
-    KNOWN.iter().any(|(id, _, extra)| {
-        extra.iter().any(|(rel, _)| ctx.home.join(rel) == path) && gone.roots.iter().any(|root| root.eq_ignore_ascii_case(id))
-    })
+    gone.roots.iter().any(|root| root.eq_ignore_ascii_case(id))
 }
 
 fn find_gone(ctx: &Ctx) -> Option<Gone> {
-    // Without the list of what runs, or without Spotlight (which also sees apps you keep or
-    // build elsewhere), "gone" can't be told from "somewhere pureko doesn't look".
+    // Fail closed without process list or Spotlight: otherwise "gone" can't be told from "installed elsewhere".
     let (true, Some(procs)) = (HAS_APPS, ctx.procs.as_deref()) else { return None };
     let installed = installed(&ctx.home, procs)?;
     let mine = Who::gone(installed.ids, installed.names);
@@ -133,36 +112,42 @@ fn find_gone(ctx: &Ctx) -> Option<Gone> {
     for dir in EVIDENCE {
         let Ok(entries) = fs::read_dir(ctx.home.join("Library").join(dir)) else { continue };
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
             let id = SUFFIXES.iter().find_map(|s| name.strip_suffix(s)).unwrap_or(&name);
-            let lower = id.to_ascii_lowercase();
-            if is_bundle_id(id) && !LIBRARIES.iter().any(|l| lower.starts_with(l)) && !mine.owns(id) && !claims(&mine.ids, &lower) {
+            if is_bundle_id(id)
+                && !LIBRARIES.iter().any(|l| id.get(..l.len()).is_some_and(|head| head.eq_ignore_ascii_case(l)))
+                && !mine.owns(id)
+                && !claims(&mine.ids, id)
+            {
                 gone.push(id.to_string());
             }
         }
     }
-    gone.sort_by_key(|id| id.to_ascii_lowercase());
-    gone.dedup_by_key(|id| id.to_ascii_lowercase());
-    // `com.foo.app.helper` goes with `com.foo.app`.
-    let roots = gone.iter().filter(|id| !gone.iter().any(|other| other != *id && is_under(id, other))).cloned().collect();
+    gone.sort_by(|a, b| a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase())));
+    gone.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    // Fold child/helper ids (com.foo.app.helper) into their parent (which always sorts earlier).
+    let mut roots: Vec<String> = Vec::new();
+    for id in gone {
+        if !roots.iter().any(|parent| is_under(&id, parent)) {
+            roots.push(id);
+        }
+    }
     Some(Gone { mine, roots })
 }
 
-/// What is installed: bundle ids (lowercase) and app names.
 struct Installed {
     ids: Vec<String>,
     names: Vec<String>,
 }
 
-/// Every app this Mac has: what Spotlight knows (any folder, any disk, your own builds), the
-/// Applications folders one level down, what runs, and the helpers inside all of those.
-/// `None` when Spotlight answers nothing, which a working Mac never does (Safari is an app).
+// Returns None when Spotlight returns nothing (a working macOS install always indexes system apps).
 fn installed(home: &Path, procs: &[String]) -> Option<Installed> {
     let out = Command::new("/usr/bin/mdfind")
         .args(["-attr", "kMDItemCFBundleIdentifier", "kMDItemContentType == \"com.apple.application-bundle\""])
         .output()
         .ok()?;
-    // `<path>   kMDItemCFBundleIdentifier = <id>`, `(null)` for a folder merely named `.app`.
+    // mdfind reports `(null)` for directories merely named `.app`.
     let mut found: Vec<(PathBuf, Option<String>)> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| line.rsplit_once(" kMDItemCFBundleIdentifier = "))
@@ -179,17 +164,23 @@ fn installed(home: &Path, procs: &[String]) -> Option<Installed> {
             if is_bundle(&path) {
                 bundles.push(path);
             } else if path.is_dir() {
-                // Utilities, Setapp, a vendor's folder, Chrome Apps.localized, Home Manager Apps.
                 bundles.extend(children(&path).into_iter().filter(|p| is_bundle(p)));
             }
         }
     }
     bundles.extend(procs.iter().filter_map(|c| c.find(".app/").map(|end| PathBuf::from(&c[..end + 4]))));
-    bundles.retain(|b| !found.iter().any(|(p, _)| p == b));
-    // macOS's own apps hold only macOS's own helpers.
-    let tops: Vec<PathBuf> =
-        found.iter().map(|(p, _)| p.clone()).chain(bundles.iter().cloned()).filter(|p| !p.starts_with("/System")).collect();
-    bundles.extend(tops.iter().flat_map(|app| NESTED.iter().flat_map(|dir| children(&app.join(dir)))).filter(|p| is_bundle(p)));
+    let seen: HashSet<&Path> = found.iter().map(|(p, _)| p.as_path()).collect();
+    bundles.retain(|b| !seen.contains(b.as_path()));
+    // /System apps only contain macOS-owned helpers.
+    let nested: Vec<PathBuf> = found
+        .iter()
+        .map(|(p, _)| p)
+        .chain(bundles.iter())
+        .filter(|p| !p.starts_with("/System"))
+        .flat_map(|app| NESTED.iter().flat_map(|dir| children(&app.join(dir))))
+        .filter(|p| is_bundle(p))
+        .collect();
+    bundles.extend(nested);
     bundles.sort();
     bundles.dedup();
     found.par_extend(bundles.into_par_iter().map(|b| {
@@ -197,14 +188,20 @@ fn installed(home: &Path, procs: &[String]) -> Option<Installed> {
         (b, id)
     }));
 
-    let found: Vec<(PathBuf, String)> = found.into_iter().filter_map(|(p, id)| Some((p, id?))).collect();
-    let mut ids: Vec<String> = found.iter().map(|(_, id)| id.to_ascii_lowercase()).collect();
-    ids.sort();
+    let mut ids = Vec::with_capacity(found.len());
+    let mut names = Vec::with_capacity(found.len());
+    for (p, id) in found {
+        let Some(id) = id else { continue };
+        ids.push(id.to_ascii_lowercase());
+        if let Some(stem) = p.file_stem() {
+            names.push(stem.to_string_lossy().into_owned());
+        }
+    }
+    ids.sort_unstable();
     ids.dedup();
-    let mut names: Vec<String> = found.iter().filter_map(|(p, _)| p.file_stem().map(|s| s.to_string_lossy().into_owned())).collect();
-    // VS Code keeps its things as `Code`: that name is taken while it is here.
-    names.extend(KNOWN.iter().filter(|(id, ..)| ids.contains(&id.to_ascii_lowercase())).map(|(_, name, _)| name.to_string()));
-    names.sort();
+    // Claim KNOWN app folder names (e.g. VS Code's `Code`) while those apps are installed.
+    names.extend(KNOWN.iter().filter(|(id, ..)| ids.iter().any(|i| i.eq_ignore_ascii_case(id))).map(|(_, name, _)| (*name).to_string()));
+    names.sort_unstable();
     names.dedup();
     Some(Installed { ids, names })
 }
@@ -217,46 +214,41 @@ fn is_bundle(path: &Path) -> bool {
     path.extension().is_some_and(|e| matches!(e.to_str(), Some("app" | "appex" | "xpc" | "systemextension")))
 }
 
-/// `com.vendor.app`: three or more parts, a short lowercase first one, nothing a name wouldn't
-/// have (`com.segment.storage.Xa+9=` is a library's key, not an app).
 fn is_bundle_id(s: &str) -> bool {
-    let parts: Vec<&str> = s.split('.').collect();
-    parts.len() >= 3
-        && parts[0].len() <= 6
-        && parts[0].chars().all(|c| c.is_ascii_lowercase())
-        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    let mut parts = s.split('.');
+    let Some(first) = parts.next() else { return false };
+    if first.is_empty() || first.len() > 6 || !first.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    let mut count = 1usize;
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 3
 }
 
-/// `com.foo.app.helper` is under `com.foo.app`.
 fn is_under(id: &str, parent: &str) -> bool {
-    let (id, parent) = (id.to_ascii_lowercase(), parent.to_ascii_lowercase());
-    id.strip_prefix(&parent).is_some_and(|rest| rest.starts_with('.'))
+    id.get(..parent.len()).is_some_and(|head| head.eq_ignore_ascii_case(parent)) && id.as_bytes().get(parent.len()) == Some(&b'.')
 }
 
-/// An installed app's id lies under this one (`com.foo` for `com.foo.app`): a vendor's own
-/// namespace, still in use.
 fn claims(installed: &[String], id: &str) -> bool {
     installed.iter().any(|i| is_under(i, id))
 }
 
-/// The label, the names its folders may carry, and what it keeps outside ~/Library.
 fn describe(id: &str, mine: &Who) -> (String, Vec<String>, Extra) {
     if let Some((_, name, extra)) = KNOWN.iter().find(|(k, ..)| k.eq_ignore_ascii_case(id)) {
-        return (name.to_string(), vec![name.to_string()], extra);
+        return ((*name).to_string(), vec![(*name).to_string()], extra);
     }
-    let parts: Vec<&str> = id.split('.').collect();
-    // The last part, or the one before it when the last is generic; never the vendor (parts[1]):
-    // `Application Support/Google` is shared by every Google app.
-    let name = parts
-        .iter()
-        .enumerate()
-        .skip(2)
-        .rev()
-        .find(|(_, p)| !GENERIC.contains(&p.to_ascii_lowercase().as_str()))
-        .map(|(_, p)| p.to_string())
-        .filter(|n| n.len() >= 3 && !mine.owns(n));
+    // Skip TLD and vendor (parts[0..2]): vendor dirs like Application Support/Google are shared.
+    let mut parts = id.split('.');
+    parts.next();
+    parts.next();
+    let name = parts.rfind(|p| !GENERIC.iter().any(|g| g.eq_ignore_ascii_case(p))).filter(|n| n.len() >= 3 && !mine.owns(n));
     match name {
-        Some(n) => (n.clone(), vec![n], &[]),
+        Some(n) => (n.to_string(), vec![n.to_string()], &[]),
         None => (id.to_string(), Vec::new(), &[]),
     }
 }

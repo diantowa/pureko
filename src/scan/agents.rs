@@ -1,27 +1,18 @@
-//! AI-agent skill and plugin storage hygiene:
-//! - Old cached versions of Claude Code plugins under `~/.claude/plugins/cache`, using
-//!   `installed_plugins.json` (never mtime) to determine which version is active (Tier 1).
-//! - Leftover `.trash` folders under `~/.claude/skills/.trash` and `~/.claude/plugins/.trash` (Tier 1).
-//! - Duplicate real-directory skill copies existing in both `~/.claude/skills/<name>` and
-//!   `~/.agents/skills/<name>`, never picking a winner, with a content diff summary and lock
-//!   provenance from `~/.agents/.skill-lock.json` (Tier 3 → Trash).
-//! - Provenance audit (`audit`, `notices`, `provenance`) flagging manual/unmanaged skills and
-//!   stale lock records without treating stale records as junk.
-
 use super::{Ctx, children, is_real_dir, runs_from};
 use crate::json::{self, Value};
 use crate::model::{Action, Category, Item, Risk, tilde};
 use crate::platform;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const MAX_DIFF_DEPTH: usize = 8;
 const MAX_DIFF_FILES: usize = 500;
 const UNMANAGED_MSG: &str = "No record of where this came from; once removed, it's gone.";
 
-/// A single entry from `~/.agents/.skill-lock.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockEntry {
     pub source: String,
@@ -29,7 +20,6 @@ pub struct LockEntry {
     pub skill_folder_hash: Option<String>,
 }
 
-/// Parsed `~/.agents/.skill-lock.json`.
 #[derive(Clone, Debug, Default)]
 pub struct SkillLock {
     pub present: bool,
@@ -67,14 +57,12 @@ impl SkillLock {
     }
 }
 
-/// Provenance of a skill directory on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkillProvenance {
     Managed,
     Unmanaged,
 }
 
-/// Non-junk audit of `~/.agents/skills` against `~/.agents/.skill-lock.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkillAudit {
     pub managed: Vec<(String, String)>,
@@ -82,9 +70,8 @@ pub struct SkillAudit {
     pub stale_lock: Vec<String>,
 }
 
-/// Inspects `~/.agents/skills` and `~/.agents/.skill-lock.json` for provenance and stale records.
 pub fn audit(home: &Path) -> SkillAudit {
-    let lock = SkillLock::load(home);
+    let mut lock = SkillLock::load(home);
     let skills_dir = home.join(".agents").join("skills");
     let on_disk: BTreeSet<String> = children(&skills_dir)
         .into_iter()
@@ -93,24 +80,22 @@ pub fn audit(home: &Path) -> SkillAudit {
         .collect();
 
     let mut out = SkillAudit::default();
-    for name in &on_disk {
-        match lock.skills.get(name) {
-            Some(entry) if !entry.source.is_empty() => out.managed.push((name.clone(), entry.source.clone())),
-            Some(_) => out.managed.push((name.clone(), String::new())),
-            None => out.unmanaged.push(name.clone()),
+    for name in on_disk {
+        match lock.skills.remove(&name) {
+            Some(entry) => out.managed.push((name, entry.source)),
+            None => out.unmanaged.push(name),
         }
     }
     if lock.present {
-        for name in lock.skills.keys() {
-            if !on_disk.contains(name) && !skills_dir.join(name).exists() {
-                out.stale_lock.push(name.clone());
+        for (name, _) in lock.skills {
+            if !skills_dir.join(&name).exists() {
+                out.stale_lock.push(name);
             }
         }
     }
     out
 }
 
-/// Advisory notices for `-n --json` and CLI previews (never cleanable junk).
 pub fn notices(home: &Path) -> Vec<String> {
     let report = audit(home);
     let mut out = Vec::new();
@@ -126,27 +111,20 @@ pub fn notices(home: &Path) -> Vec<String> {
     out
 }
 
-/// If `path` is a skill folder under `~/.agents/skills/<name>` or `~/.claude/skills/<name>`,
-/// reports whether `.skill-lock.json` knows how to reinstall it.
 pub fn provenance(home: &Path, path: &Path) -> Option<SkillProvenance> {
     if !is_real_dir(path) {
         return None;
     }
-    let parent = path.parent()?;
-    let in_agents = platform::fold(parent) == platform::fold(&home.join(".agents").join("skills"));
-    let in_claude = platform::fold(parent) == platform::fold(&home.join(".claude").join("skills"));
-    if !in_agents && !in_claude {
+    let parent = platform::fold(path.parent()?);
+    if parent != platform::fold(&home.join(".agents").join("skills")) && parent != platform::fold(&home.join(".claude").join("skills")) {
         return None;
     }
-    let name = path.file_name()?.to_string_lossy().into_owned();
+    let name = path.file_name()?.to_string_lossy();
     if name.starts_with('.') {
         return None;
     }
     let lock = SkillLock::load(home);
-    match lock.skills.get(&name) {
-        Some(_) => Some(SkillProvenance::Managed),
-        None => Some(SkillProvenance::Unmanaged),
-    }
+    if lock.skills.contains_key(name.as_ref()) { Some(SkillProvenance::Managed) } else { Some(SkillProvenance::Unmanaged) }
 }
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
@@ -157,9 +135,7 @@ pub fn scan(ctx: &Ctx) -> Vec<Item> {
     items
 }
 
-/// Old cached plugin versions under `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>`.
-/// Active versions come strictly from `~/.claude/plugins/installed_plugins.json` (`installPath`);
-/// if that file is absent or unreadable, nothing is returned (never guesses from mtime).
+// Active versions come strictly from installed_plugins.json (never mtime); if missing/invalid, skip all.
 fn old_plugin_caches(ctx: &Ctx) -> Vec<Item> {
     let plugins_dir = ctx.home.join(".claude").join("plugins");
     let cache_dir = plugins_dir.join("cache");
@@ -179,24 +155,21 @@ fn old_plugin_caches(ctx: &Ctx) -> Vec<Item> {
             if plugin.starts_with('.') || !is_real_dir(&plugin_dir) {
                 continue;
             }
+            let mut plugin_tilde: Option<String> = None;
             for (version, ver_dir) in children(&plugin_dir) {
-                if version.starts_with('.') || !is_real_dir(&ver_dir) {
+                if version.starts_with('.') || !is_real_dir(&ver_dir) || is_active_path(&ver_dir, &active) {
                     continue;
                 }
-                if is_active_path(&ver_dir, &active) {
-                    continue;
-                }
-                let mut item = Item::new(Category::Agents, format!("plugin cache · {plugin} {version}"), ver_dir.clone(), Action::Remove)
+                let blocked = runs_from(ctx.procs.as_deref(), &ver_dir);
+                let shown_dir = plugin_tilde.get_or_insert_with(|| tilde(&plugin_dir, &ctx.home));
+                let mut item = Item::new(Category::Agents, format!("plugin cache · {plugin} {version}"), ver_dir, Action::Remove)
                     .with_detail(format!("old version ({marketplace})"))
                     .with_explain(
                         format!("Old cached version of Claude plugin {plugin} ({version})"),
-                        format!(
-                            "Left behind in {} after updating; installed_plugins.json points to a different version.",
-                            tilde(&plugin_dir, &ctx.home)
-                        ),
+                        format!("Left behind in {shown_dir} after updating; installed_plugins.json points to a different version."),
                         "Not needed; the active version stays untouched and Claude Code can re-download it if needed.",
                     );
-                item.blocked = runs_from(ctx.procs.as_deref(), &ver_dir);
+                item.blocked = blocked;
                 items.push(item);
             }
         }
@@ -204,8 +177,6 @@ fn old_plugin_caches(ctx: &Ctx) -> Vec<Item> {
     items
 }
 
-/// Reads all active `installPath` values from `installed_plugins.json`.
-/// Returns `None` if the file is missing, invalid JSON, or missing the `"plugins"` object.
 fn active_plugin_paths(manifest: &Path) -> Option<HashSet<PathBuf>> {
     let text = fs::read_to_string(manifest).ok()?;
     let root = json::parse(&text).ok()?;
@@ -242,7 +213,6 @@ fn is_active_path(ver_dir: &Path, active: &HashSet<PathBuf>) -> bool {
     false
 }
 
-/// Leftover `.trash` folders under `~/.claude/skills/.trash` and `~/.claude/plugins/.trash`.
 fn claude_trash(ctx: &Ctx) -> Vec<Item> {
     let places = [
         ("Claude skills .trash", ctx.home.join(".claude").join("skills").join(".trash")),
@@ -259,8 +229,9 @@ fn claude_trash(ctx: &Ctx) -> Vec<Item> {
             continue;
         }
         let detail = format!("{count} leftover {}", if count == 1 { "entry" } else { "entries" });
-        let item = Item::new(Category::Agents, label, dir.clone(), Action::Empty).with_detail(detail).with_explain(
-            format!("Already-trashed entries in {}", tilde(&dir, &ctx.home)),
+        let what = format!("Already-trashed entries in {}", tilde(&dir, &ctx.home));
+        let item = Item::new(Category::Agents, label, dir, Action::Empty).with_detail(detail).with_explain(
+            what,
             "Left behind by Claude Code after removing or replacing skills or plugins.",
             "Already thrown away; nothing active depends on it.",
         );
@@ -269,18 +240,17 @@ fn claude_trash(ctx: &Ctx) -> Vec<Item> {
     items
 }
 
-/// Skills existing as real directories (not symlinks) in BOTH `~/.claude/skills/<name>` and
-/// `~/.agents/skills/<name>`. Emits both copies as Tier 3 (`Risk::Yours`, `Action::Trash`) with a
-/// diff summary and lock provenance; never chooses a winner.
+// Emit both real-directory copies as Tier 3 Trash; never pick a winner.
 fn duplicate_skills(ctx: &Ctx) -> Vec<Item> {
     let claude_root = ctx.home.join(".claude").join("skills");
     let agents_root = ctx.home.join(".agents").join("skills");
     if !is_real_dir(&claude_root) || !is_real_dir(&agents_root) {
         return Vec::new();
     }
-    let lock = SkillLock::load(&ctx.home);
-    let claude_dirs: BTreeMap<String, PathBuf> =
+    let lock: OnceLock<SkillLock> = OnceLock::new();
+    let mut claude_dirs: Vec<(String, PathBuf)> =
         children(&claude_root).into_iter().filter(|(name, path)| !name.starts_with('.') && is_real_dir(path)).collect();
+    claude_dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut items = Vec::new();
     for (name, claude_path) in claude_dirs {
@@ -288,14 +258,15 @@ fn duplicate_skills(ctx: &Ctx) -> Vec<Item> {
         if !is_real_dir(&agents_path) {
             continue;
         }
-        // If both paths resolve to the exact same directory (e.g. parent symlink), not a duplicate.
+        // Skip if both paths resolve to the same directory (e.g. via a parent symlink).
         if let (Ok(a), Ok(b)) = (platform::canonicalize(&claude_path), platform::canonicalize(&agents_path))
             && platform::fold(&a) == platform::fold(&b)
         {
             continue;
         }
         let diff = diff_dirs(&claude_path, &agents_path);
-        let comes_back = match lock.reinstall_hint(&name) {
+        let summary = diff.sentence("~/.claude", "~/.agents");
+        let comes_back = match lock.get_or_init(|| SkillLock::load(&ctx.home)).reinstall_hint(&name) {
             Some(cmd) => format!("Tracked in ~/.agents/.skill-lock.json. Reinstall with: {cmd}"),
             None => UNMANAGED_MSG.to_string(),
         };
@@ -308,8 +279,7 @@ fn duplicate_skills(ctx: &Ctx) -> Vec<Item> {
             .with_explain(
                 format!("Duplicate skill `{name}` in ~/.claude/skills (real directory, not a symlink)"),
                 format!(
-                    "Another real copy exists in ~/.agents/skills/{name} ({}). Pick only the copy you want to remove; pureko never picks a winner.",
-                    diff.sentence("~/.claude", "~/.agents")
+                    "Another real copy exists in ~/.agents/skills/{name} ({summary}). Pick only the copy you want to remove; pureko never picks a winner."
                 ),
                 comes_back.clone(),
             );
@@ -321,8 +291,7 @@ fn duplicate_skills(ctx: &Ctx) -> Vec<Item> {
             .with_explain(
                 format!("Duplicate skill `{name}` in ~/.agents/skills (real directory, not a symlink)"),
                 format!(
-                    "Another real copy exists in ~/.claude/skills/{name} ({}). Pick only the copy you want to remove; pureko never picks a winner.",
-                    diff.sentence("~/.claude", "~/.agents")
+                    "Another real copy exists in ~/.claude/skills/{name} ({summary}). Pick only the copy you want to remove; pureko never picks a winner."
                 ),
                 comes_back,
             );
@@ -339,27 +308,27 @@ enum DiffSummary {
 }
 
 impl DiffSummary {
-    fn short_for_first(&self) -> String {
+    fn short_for_first(&self) -> Cow<'static, str> {
         match self {
-            Self::Identical => "identical copy".to_string(),
+            Self::Identical => Cow::Borrowed("identical copy"),
             Self::Different { changed, only_first, only_second, truncated } => {
-                format_diff_short(*changed, *only_first, *only_second, *truncated)
+                Cow::Owned(format_diff_short(*changed, *only_first, *only_second, *truncated))
             }
         }
     }
 
-    fn short_for_second(&self) -> String {
+    fn short_for_second(&self) -> Cow<'static, str> {
         match self {
-            Self::Identical => "identical copy".to_string(),
+            Self::Identical => Cow::Borrowed("identical copy"),
             Self::Different { changed, only_first, only_second, truncated } => {
-                format_diff_short(*changed, *only_second, *only_first, *truncated)
+                Cow::Owned(format_diff_short(*changed, *only_second, *only_first, *truncated))
             }
         }
     }
 
-    fn sentence(&self, first: &str, second: &str) -> String {
+    fn sentence(&self, first: &str, second: &str) -> Cow<'static, str> {
         match self {
-            Self::Identical => "both copies have identical file contents".to_string(),
+            Self::Identical => Cow::Borrowed("both copies have identical file contents"),
             Self::Different { changed, only_first, only_second, truncated } => {
                 let mut parts = Vec::new();
                 if *changed > 0 {
@@ -374,7 +343,7 @@ impl DiffSummary {
                 if *truncated {
                     parts.push("partial check: folder has many files".to_string());
                 }
-                parts.join(", ")
+                Cow::Owned(parts.join(", "))
             }
         }
     }
@@ -484,11 +453,10 @@ fn files_equal(a: &Path, b: &Path) -> bool {
 }
 
 fn sample_list(names: &[String], limit: usize) -> String {
-    if names.len() <= limit {
-        return names.join(", ");
+    match names.get(..limit) {
+        Some(head) if names.len() > limit => format!("{}, and {} more ({} total)", head.join(", "), names.len() - limit, names.len()),
+        _ => names.join(", "),
     }
-    let head: Vec<&str> = names.iter().take(limit).map(String::as_str).collect();
-    format!("{}, and {} more ({} total)", head.join(", "), names.len() - limit, names.len())
 }
 
 #[cfg(test)]
@@ -518,7 +486,6 @@ mod tests {
         let old_b = home.dir(".claude/plugins/cache/mkt/frontend-design/1.0.9-older");
         home.file(".claude/plugins/cache/mkt/frontend-design/1.0.9-older/index.js", 64);
 
-        // Make an old version newer in mtime than the active version: pureko must STILL trust installed_plugins.json!
         let manifest = format!(
             r#"{{
   "version": 2,
@@ -558,18 +525,15 @@ mod tests {
         home.file(".claude/skills/.trash/old-entry/SKILL.md", 32);
         home.file(".claude/plugins/.trash/old-plugin/plugin.json", 32);
 
-        // Duplicate 1: identical + tracked in lockfile
         home.file(".claude/skills/alpha/SKILL.md", 16);
         home.file(".agents/skills/alpha/SKILL.md", 16);
 
-        // Duplicate 2: differs + unmanaged (not in lockfile)
         fs::create_dir_all(home.path().join(".claude/skills/beta")).unwrap();
         fs::create_dir_all(home.path().join(".agents/skills/beta")).unwrap();
         fs::write(home.path().join(".claude/skills/beta/SKILL.md"), "local edit").unwrap();
         fs::write(home.path().join(".agents/skills/beta/SKILL.md"), "original").unwrap();
         fs::write(home.path().join(".claude/skills/beta/extra.txt"), "extra").unwrap();
 
-        // Symlinked skill in ~/.claude/skills -> NOT a duplicate!
         #[cfg(unix)]
         {
             let target = home.dir(".agents/skills/linked");
@@ -577,7 +541,6 @@ mod tests {
             std::os::unix::fs::symlink(&target, home.path().join(".claude/skills/linked")).unwrap();
         }
 
-        // Lockfile with one managed entry and one stale entry (missing folder)
         let lock = r#"{
   "skills": {
     "alpha": { "source": "acme/skills", "sourceUrl": "https://github.com/acme/skills.git", "skillFolderHash": "abc" },
@@ -587,10 +550,8 @@ mod tests {
         fs::write(home.path().join(".agents/.skill-lock.json"), lock).unwrap();
 
         let items = scan(&ctx(&home));
-        // 2 trash folders (Tier 1) + 4 duplicate entries (2 for alpha, 2 for beta; Tier 3)
-        let trash: Vec<&Item> = items.iter().filter(|i| i.risk == Risk::Free).collect();
+        assert_eq!(items.iter().filter(|i| i.risk == Risk::Free).count(), 2);
         let dups: Vec<&Item> = items.iter().filter(|i| i.risk == Risk::Yours).collect();
-        assert_eq!(trash.len(), 2);
         assert_eq!(dups.len(), 4);
         assert!(dups.iter().all(|i| !i.preselected() && matches!(i.action, Action::Trash)));
 
@@ -603,7 +564,6 @@ mod tests {
         assert!(beta_claude.detail.contains("1 only here"));
         assert!(beta_claude.explain.comes_back.contains("No record of where this came from"));
 
-        // Audit reports stale lock & unmanaged skills without putting them in scan items
         let report = audit(home.path());
         assert_eq!(report.stale_lock, vec!["ghost"]);
         assert!(report.unmanaged.contains(&"beta".to_string()));
