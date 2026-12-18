@@ -534,7 +534,8 @@ impl Env {
     }
 
     fn uninstall(&self, back: bool) -> Result<Flow> {
-        match uninstall::choose(&self.home, platform::processes(), self.free(), back)? {
+        let guard = self.guard();
+        match uninstall::choose(&self.home, &guard, platform::processes(), self.free(), back)? {
             Exit::Done(items) => self.execute(items, &[]).map(|()| Flow::Finished),
             Exit::Back => Ok(Flow::Back),
             Exit::Quit => Ok(Flow::Quit),

@@ -6,10 +6,10 @@ use crate::guard::Guard;
 use crate::model::{Action, Category, Item, human, tilde};
 use crate::platform::{self, Zone};
 use crate::size::disk_usage;
-use crate::ui::{Exit, Fate, TICK, draw_fate, fate_key, header, plural, spinner};
+use crate::ui::{Exit, Fate, MouseGuard, TICK, draw_fate, fate_key, header, plural, spinner, table_row_at};
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
@@ -76,6 +76,8 @@ struct Screen<'a> {
     home: PathBuf,
     guard: &'a Guard,
     back: bool,
+    table_state: TableState,
+    table_area: Rect,
 }
 
 impl Screen<'_> {
@@ -141,7 +143,7 @@ impl Screen<'_> {
         self.entries.iter().any(|e| e.bytes.is_none())
     }
 
-    fn toggle(&mut self) {
+    fn toggle(&mut self, advance: bool) {
         let Some(entry) = self.entries.get(self.cursor) else { return };
         if self.marks.remove(&entry.path).is_some() {
             return;
@@ -161,7 +163,9 @@ impl Screen<'_> {
         if let Some(risk) = entry.risk {
             self.flash = Some((format!("⚠ marked, but careful: {risk}"), true));
         }
-        self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1));
+        if advance {
+            self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1));
+        }
     }
 
     fn enter(&mut self) {
@@ -188,6 +192,50 @@ impl Screen<'_> {
     fn total(&self) -> (u64, bool) {
         self.marks.values().fold((0, false), |(b, unknown), m| (b + m.bytes.unwrap_or(0), unknown || m.bytes.is_none()))
     }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::ScrollUp if !self.reviewing => {
+                self.moved = true;
+                self.cursor = self.cursor.saturating_sub(1);
+            }
+            MouseEventKind::ScrollDown if !self.reviewing => {
+                self.moved = true;
+                let last = self.entries.len().saturating_sub(1);
+                self.cursor = (self.cursor + 1).min(last);
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                if self.reviewing {
+                    self.reviewing = false;
+                } else if self.cwd != self.root {
+                    self.up();
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) if !self.reviewing => {
+                let Some(idx) = table_row_at(self.table_area, self.table_state.offset(), 1, self.entries.len(), mouse.column, mouse.row)
+                else {
+                    return;
+                };
+                self.leaving = false;
+                self.flash = None;
+                let was_selected = idx == self.cursor;
+                let rel_col = mouse.column.saturating_sub(self.table_area.x);
+                let is_dir = self.entries.get(idx).is_some_and(|e| e.dir);
+                self.cursor = idx;
+                self.moved = true;
+                if rel_col < 5 {
+                    self.toggle(false);
+                } else if was_selected {
+                    if is_dir {
+                        self.enter();
+                    } else {
+                        self.toggle(false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `start` is where browsing begins and the highest it goes.
@@ -211,10 +259,14 @@ pub fn choose(start: &Path, home: &Path, guard: &Guard, free: Option<u64>, back:
         home: home.to_path_buf(),
         guard,
         back,
+        table_state: TableState::default(),
+        table_area: Rect::default(),
     };
     s.open(start.to_path_buf(), None);
     let mut terminal = ratatui::init();
+    let mouse = MouseGuard::enable();
     let result = event_loop(&mut terminal, &mut s, &rx);
+    drop(mouse);
     ratatui::restore();
     let fate = match result? {
         Exit::Done(fate) => fate,
@@ -249,10 +301,14 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<
             s.tick = s.tick.wrapping_add(1);
             continue;
         }
-        let Event::Key(key) = event::read()? else { continue };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
+        let key = match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => key,
+            Event::Mouse(mouse) => {
+                s.handle_mouse(mouse);
+                continue;
+            }
+            _ => continue,
+        };
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Ok(Exit::Quit);
         }
@@ -281,20 +337,22 @@ fn event_loop(terminal: &mut DefaultTerminal, s: &mut Screen<'_>, rx: &Receiver<
             KeyCode::End | KeyCode::Char('G') => s.cursor = last,
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => s.enter(),
             KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => s.up(),
-            KeyCode::Char(' ') => s.toggle(),
+            KeyCode::Char(' ') => s.toggle(true),
             KeyCode::Char('o') => {
                 if let Some(e) = s.entries.get(s.cursor) {
                     platform::reveal(&e.path);
                 }
             }
-            KeyCode::Char('d') if s.marks.is_empty() => s.flash = Some(("nothing marked yet: space marks a line".to_string(), false)),
-            KeyCode::Char('d') => s.reviewing = true,
+            KeyCode::Char('d') | KeyCode::Delete if s.marks.is_empty() => {
+                s.flash = Some(("nothing marked yet: space marks a line".to_string(), false));
+            }
+            KeyCode::Char('d') | KeyCode::Delete => s.reviewing = true,
             _ => {}
         }
     }
 }
 
-fn draw(f: &mut Frame, s: &Screen<'_>) {
+fn draw(f: &mut Frame, s: &mut Screen<'_>) {
     let [head, path, body, info, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Length(2), Constraint::Fill(1), Constraint::Length(5), Constraint::Length(3)])
             .areas(f.area());
@@ -327,8 +385,9 @@ fn draw(f: &mut Frame, s: &Screen<'_>) {
         .column_spacing(2)
         .row_highlight_style(Style::new().bg(Color::DarkGray))
         .highlight_symbol("› ");
-    let mut state = TableState::default().with_selected(Some(s.cursor));
-    f.render_stateful_widget(table, body, &mut state);
+    s.table_area = body;
+    s.table_state.select(Some(s.cursor));
+    f.render_stateful_widget(table, body, &mut s.table_state);
 
     let block = Block::new().borders(Borders::TOP).border_style(Style::new().dark_gray());
     if let Some(e) = s.entries.get(s.cursor) {
@@ -402,7 +461,7 @@ fn draw(f: &mut Frame, s: &Screen<'_>) {
 }
 
 /// A bar as long as this entry is big next to the biggest one here.
-fn bar(bytes: u64, biggest: u64) -> String {
+pub(crate) fn bar(bytes: u64, biggest: u64) -> String {
     const WIDTH: u64 = 16;
     let cells = (bytes.saturating_mul(WIDTH) / biggest).clamp(u64::from(bytes > 0), WIDTH);
     "█".repeat(usize::try_from(cells).unwrap_or(0))

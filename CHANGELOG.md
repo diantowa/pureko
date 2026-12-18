@@ -14,6 +14,14 @@
 - 24-hour cached update hint in the interactive TUI header (`vX.Y.Z available (:update)`), plus
   `:update` and `:check_updates on|off` in the `:` palette (`check_updates = true` in config; never
   runs in scripts, `--yes`, `--json`, `check` or `monitor`).
+- Full app breakdown & folder drill-down in `pureko uninstall`: press `enter` (when nothing is
+  selected) or `→` on any app to inspect its bundle and every Library leftover biggest-first (no
+  more truncated `and N more`), drill into large folders (like `~/Library/Application Support/Claude`)
+  with live background sizing, reveal items in Finder (`o`), mark individual subfolders with `space`,
+  and press `d` / `Delete` (or `enter` when items are selected) to open the Trash/Delete prompt.
+- Mouse support across all TUI screens (menu, clean, uninstall, do-it-yourself): scroll wheel to
+  move, click to focus or click checkbox/double-click to toggle & drill in, right-click to go back
+  (with RAII mouse-capture cleanup so terminals are always restored cleanly).
 
 ## 0.3.0
 

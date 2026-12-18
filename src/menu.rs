@@ -8,11 +8,11 @@ use crate::palette::{Outcome as PaletteOutcome, Palette, run_update_pause};
 use crate::platform::{HAS_APPS, TEXT};
 use crate::scan::Stream;
 use crate::setup;
-use crate::ui::{Exit, TICK, header, spinner};
+use crate::ui::{Exit, MouseGuard, TICK, header, spinner, table_row_at};
 use crate::update::UpdateHint;
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
@@ -104,6 +104,7 @@ pub fn pick(
     let mut play = intro;
     loop {
         let mut terminal = ratatui::init();
+        let mouse = MouseGuard::enable();
         let result = play_intro(&mut terminal, dev, junk, play).and_then(|go_on| {
             if go_on {
                 event_loop(&mut terminal, &entries, dev, junk, free, cursor, home, cfg, update_hint, flash)
@@ -111,6 +112,7 @@ pub fn pick(
                 Ok(MenuOut::Quit)
             }
         });
+        drop(mouse);
         ratatui::restore();
         play = false;
         match result? {
@@ -154,10 +156,12 @@ fn play_intro(terminal: &mut DefaultTerminal, dev: &mut Stream, junk: &mut Strea
             step += 1;
             continue;
         }
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            return Ok(!(key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)));
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                return Ok(!(key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)));
+            }
+            Event::Mouse(m) if matches!(m.kind, MouseEventKind::Down(_)) => return Ok(true),
+            _ => {}
         }
     }
     Ok(true)
@@ -178,12 +182,14 @@ fn event_loop(
 ) -> Result<MenuOut> {
     let mut tick = 0usize;
     let mut palette: Option<Palette> = None;
+    let mut table_state = TableState::default();
+    let mut table_area = Rect::default();
     loop {
         dev.poll();
         junk.poll();
         let newer = update_hint.available();
         terminal.draw(|f| {
-            draw(f, entries, dev, junk, free, *cursor, tick, flash.as_deref(), newer.as_deref());
+            draw(f, entries, dev, junk, free, *cursor, tick, flash.as_deref(), newer.as_deref(), &mut table_state, &mut table_area);
             if let Some(p) = &palette {
                 p.draw(f, cfg);
             }
@@ -200,10 +206,38 @@ fn event_loop(
             tick = tick.wrapping_add(1);
             continue;
         }
-        let Event::Key(key) = event::read()? else { continue };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
+        let key = match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => key,
+            Event::Mouse(mouse) => {
+                let last = entries.len().saturating_sub(1);
+                match mouse.kind {
+                    MouseEventKind::ScrollUp if palette.is_none() => *cursor = cursor.saturating_sub(1),
+                    MouseEventKind::ScrollDown if palette.is_none() => *cursor = (*cursor + 1).min(last),
+                    MouseEventKind::Down(MouseButton::Right) => {
+                        if palette.is_some() {
+                            palette = None;
+                        } else {
+                            return Ok(MenuOut::Quit);
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left) if palette.is_none() => {
+                        if let Some(idx) = table_row_at(table_area, table_state.offset(), 2, entries.len(), mouse.column, mouse.row) {
+                            *flash = None;
+                            if idx == *cursor {
+                                if let Some(e) = entries.get(idx) {
+                                    return Ok(MenuOut::Done(e.mode));
+                                }
+                            } else {
+                                *cursor = idx;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            _ => continue,
+        };
         if let Some(p) = &mut palette {
             match p.handle(key.code, key.modifiers, home, cfg) {
                 PaletteOutcome::Stay => {}
@@ -276,6 +310,8 @@ fn draw(
     tick: usize,
     flash: Option<&str>,
     newer: Option<&str>,
+    table_state: &mut TableState,
+    table_area: &mut Rect,
 ) {
     let [head, intro, body, info, foot] = Layout::vertical([
         Constraint::Length(2),
@@ -311,8 +347,9 @@ fn draw(
         .column_spacing(2)
         .row_highlight_style(Style::new().bg(Color::DarkGray))
         .highlight_symbol("› ");
-    let mut state = TableState::default().with_selected(Some(cursor));
-    f.render_stateful_widget(table, body, &mut state);
+    *table_area = body;
+    table_state.select(Some(cursor));
+    f.render_stateful_widget(table, body, table_state);
 
     if let Some(e) = entries.get(cursor) {
         let block =

@@ -9,7 +9,10 @@ use crate::scan::{Found, Stream};
 use crate::setup;
 use crate::update::UpdateHint;
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -20,6 +23,39 @@ use std::time::Duration;
 
 pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 pub const TICK: Duration = Duration::from_millis(80);
+
+/// Enables terminal mouse reporting while alive and turns it back off on drop so raw escape
+/// sequences never leak into the shell on early return or error.
+pub struct MouseGuard {
+    enabled: bool,
+}
+
+impl MouseGuard {
+    pub fn enable() -> Self {
+        let enabled = execute!(std::io::stdout(), EnableMouseCapture).is_ok();
+        Self { enabled }
+    }
+}
+
+impl Drop for MouseGuard {
+    fn drop(&mut self) {
+        if self.enabled {
+            let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        }
+    }
+}
+
+/// Maps a mouse `(col, row)` inside `area` to a logical table row index.
+pub fn table_row_at(area: Rect, offset: usize, row_height: u16, count: usize, col: u16, row: u16) -> Option<usize> {
+    if count == 0 || row_height == 0 {
+        return None;
+    }
+    if col < area.x || col >= area.x.saturating_add(area.width) || row < area.y || row >= area.y.saturating_add(area.height) {
+        return None;
+    }
+    let idx = offset.saturating_add(usize::from((row - area.y) / row_height));
+    (idx < count).then_some(idx)
+}
 
 /// How a screen ended.
 pub enum Exit<T> {
@@ -172,6 +208,8 @@ struct App {
     home: PathBuf,
     /// `q` goes back to the menu rather than quitting.
     back: bool,
+    table_state: TableState,
+    table_area: Rect,
 }
 
 /// What a key did on the clean screen.
@@ -345,6 +383,68 @@ impl App {
         }
         None
     }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<Out> {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                if !self.help && self.palette.is_none() && !self.confirming {
+                    self.move_by(-1);
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if !self.help && self.palette.is_none() && !self.confirming {
+                    self.move_by(1);
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                if self.palette.is_some() {
+                    self.palette = None;
+                } else if self.help {
+                    self.help = false;
+                } else if self.confirming {
+                    self.confirming = false;
+                    self.armed = false;
+                } else {
+                    match self.current() {
+                        Some(RowRef::Item(_, _)) => self.set_open(false),
+                        Some(RowRef::Group(g)) if self.groups.get(g).is_some_and(|x| x.open) => self.set_open(false),
+                        _ => return Some(Out::Back),
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.help {
+                    self.help = false;
+                    return None;
+                }
+                if self.palette.is_some() || self.confirming {
+                    return None;
+                }
+                let rows = self.rows();
+                let idx = table_row_at(self.table_area, self.table_state.offset(), 1, rows.len(), mouse.column, mouse.row)?;
+                self.flash = None;
+                let was_selected = idx == self.cursor;
+                self.cursor = idx;
+                let rel_col = mouse.column.saturating_sub(self.table_area.x);
+                match rows.get(idx) {
+                    Some(RowRef::Group(g)) => {
+                        let open = self.groups.get(*g).is_some_and(|x| x.open);
+                        if rel_col < 4 {
+                            self.set_open(!open);
+                        } else if rel_col < 7 {
+                            self.toggle();
+                        } else if was_selected {
+                            self.set_open(!open);
+                        }
+                    }
+                    Some(RowRef::Item(_, _)) if rel_col < 9 || was_selected => self.toggle(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        None
+    }
 }
 
 pub struct Choice {
@@ -389,11 +489,15 @@ pub fn choose(
         palette: None,
         home,
         back,
+        table_state: TableState::default(),
+        table_area: Rect::default(),
     };
 
     let outcome = loop {
         let mut terminal = ratatui::init();
+        let mouse = MouseGuard::enable();
         let result = event_loop(&mut terminal, &mut app, stream, cfg, update_hint);
+        drop(mouse);
         ratatui::restore();
         match result? {
             Out::RunSetup => {
@@ -456,16 +560,23 @@ fn event_loop(
             app.tick = app.tick.wrapping_add(1);
             continue;
         }
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-            && let Some(out) = app.handle(key.code, key.modifiers, cfg)
-        {
-            return Ok(out);
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                if let Some(out) = app.handle(key.code, key.modifiers, cfg) {
+                    return Ok(out);
+                }
+            }
+            Event::Mouse(mouse) => {
+                if let Some(out) = app.handle_mouse(mouse) {
+                    return Ok(out);
+                }
+            }
+            _ => {}
         }
     }
 }
 
-fn draw(f: &mut Frame, app: &App, cfg: &Config, newer: Option<&str>) {
+fn draw(f: &mut Frame, app: &mut App, cfg: &Config, newer: Option<&str>) {
     let [head, body, info, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(6), Constraint::Length(3)]).areas(f.area());
 
@@ -494,8 +605,9 @@ fn draw(f: &mut Frame, app: &App, cfg: &Config, newer: Option<&str>) {
         .column_spacing(2)
         .row_highlight_style(Style::new().bg(Color::DarkGray))
         .highlight_symbol("› ");
-    let mut state = TableState::default().with_selected(Some(app.cursor));
-    f.render_stateful_widget(table, body, &mut state);
+    app.table_area = body;
+    app.table_state.select(Some(app.cursor));
+    f.render_stateful_widget(table, body, &mut app.table_state);
 
     draw_info(f, app, cfg.level, info);
 
@@ -640,6 +752,7 @@ fn draw_help(f: &mut Frame, back: bool) {
         Line::from("  a          select everything / nothing"),
         Line::from("  r          refresh scan (re-check running apps & disk)"),
         Line::from("  :          settings & commands palette"),
+        Line::from("  mouse      scroll to move · click to select/expand · right-click back"),
         Line::from(if back { "  q / esc    back to the menu, nothing deleted" } else { "  q / esc    quit without deleting anything" }),
         Line::default(),
         Line::from("Symbols".bold()),
@@ -650,7 +763,7 @@ fn draw_help(f: &mut Frame, back: bool) {
         Line::default(),
         Line::from("press any key".dark_gray()),
     ];
-    let [area] = Layout::vertical([Constraint::Length(23)]).flex(Flex::Center).areas(f.area());
+    let [area] = Layout::vertical([Constraint::Length(24)]).flex(Flex::Center).areas(f.area());
     let [area] = Layout::horizontal([Constraint::Length(84)]).flex(Flex::Center).areas(area);
     f.render_widget(Clear, area);
     let block = Block::bordered().title(" pureko help ".bold()).border_style(Style::new().cyan());
@@ -721,4 +834,24 @@ fn item_row(item: &Item, picked: bool) -> Row<'static> {
         Cell::from(Line::from(item.size()).right_aligned()),
     ])
     .style(style)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::table_row_at;
+    use ratatui::layout::Rect;
+
+    #[test]
+    fn maps_mouse_coordinates_with_offset_and_row_height() {
+        let area = Rect::new(0, 2, 80, 10);
+        assert_eq!(table_row_at(area, 0, 1, 5, 10, 1), None);
+        assert_eq!(table_row_at(area, 0, 1, 5, 10, 2), Some(0));
+        assert_eq!(table_row_at(area, 3, 1, 10, 10, 4), Some(5));
+        assert_eq!(table_row_at(area, 0, 1, 2, 10, 5), None);
+        // Menu rows have height 2.
+        assert_eq!(table_row_at(area, 0, 2, 4, 10, 2), Some(0));
+        assert_eq!(table_row_at(area, 0, 2, 4, 10, 3), Some(0));
+        assert_eq!(table_row_at(area, 0, 2, 4, 10, 4), Some(1));
+        assert_eq!(table_row_at(area, 0, 2, 4, 10, 10), None);
+    }
 }
