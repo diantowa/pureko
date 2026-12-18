@@ -1,6 +1,3 @@
-//! Every category scans on its own thread and streams items as soon as each is sized, so the
-//! screen fills in while the slow parts (a deep project walk, a `pnpm --version`) still run.
-
 pub mod agents;
 mod app;
 mod cache;
@@ -18,19 +15,18 @@ use crate::platform;
 use crate::size::disk_usage;
 use rayon::prelude::*;
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub enum Found {
     Item(Box<Item>),
-    /// This category's scanner has finished; nothing more will come from it.
     Done(Category),
 }
 
-/// Items smaller than this are noise in a cleanup list.
 fn min_bytes(category: Category) -> u64 {
     match category {
         // Dozens of small per-app caches would bury the ones that matter.
@@ -45,14 +41,11 @@ pub struct Ctx {
     pub home: PathBuf,
     pub roots: Vec<PathBuf>,
     pub min_idle: Duration,
-    /// Unused build files older than this are candidates when trimming an active Rust `target/`.
     pub keep_builds: Duration,
-    /// The system's per-user temp root (see `platform::user_dir`).
     #[cfg_attr(target_os = "linux", allow(dead_code, reason = "Linux has no per-user temp root to scan"))]
     pub user_dir: Option<PathBuf>,
-    /// Executable paths of running processes; `None` if `ps` failed (then nothing is "idle").
+    /// `None` if `ps` failed, in which case running-process checks fail closed.
     pub procs: Option<Vec<String>>,
-    /// Apps that are gone, asked for by two scanners and worked out once (see `leftovers`).
     gone: OnceLock<Option<leftovers::Gone>>,
 }
 
@@ -69,71 +62,65 @@ impl Ctx {
     }
 }
 
-/// Starts one scanner thread per category and returns the stream of what they find. Every size
-/// measured in a folder that grows on its own goes to `sizes` too, small ones included: the
-/// folder of logs that is 5 MB today is the one to compare with when it is 8 GB tomorrow.
 pub fn start(ctx: Arc<Ctx>, categories: &[Category], sizes: &Arc<Mutex<Vec<Seen>>>) -> Receiver<Found> {
     let (tx, rx) = mpsc::channel();
-    for &category in categories {
-        let (ctx, tx, sizes) = (Arc::clone(&ctx), tx.clone(), Arc::clone(sizes));
-        std::thread::spawn(move || {
-            let candidates = match category {
-                Category::Dev => dev::scan(&ctx),
-                Category::Cache => cache::scan(&ctx),
-                Category::App => app::scan(&ctx),
-                Category::System => platform::system_junk(&ctx),
-                Category::Browser => platform::browser_leftovers(&ctx),
-                Category::Trash => platform::trash_contents(&ctx),
-                Category::Installers => installers::scan(&ctx),
-                Category::Agents => agents::scan(&ctx),
-                Category::Leftovers => leftovers::scan(&ctx),
-                Category::Apps | Category::Picked => Vec::new(),
-            };
-            candidates.into_par_iter().for_each_with(tx.clone(), |tx, mut item| {
-                // A size the owning tool reported (Docker's) is kept: its files can't be read.
-                let measure = !item.unknown_size && item.bytes == 0;
-                if measure {
-                    item.bytes = disk_usage(&item.path);
-                }
-                if growth::tracked(category)
-                    && !item.unknown_size
-                    && let Ok(mut sizes) = sizes.lock()
-                {
-                    sizes.push(Seen::now(&item.path, item.bytes));
-                }
-                if measure && item.bytes < min_bytes(category) {
-                    return;
-                }
-                let _ = tx.send(Found::Item(Box::new(item)));
-            });
-            let _ = tx.send(Found::Done(category));
-        });
+    if let Some((&last, rest)) = categories.split_last() {
+        for &category in rest {
+            spawn_category(Arc::clone(&ctx), tx.clone(), Arc::clone(sizes), category);
+        }
+        spawn_category(ctx, tx, Arc::clone(sizes), last);
     }
     rx
 }
 
-/// A running scan that can be read a bit at a time: the menu adds up what it finds while you
-/// choose, the screen you open takes over everything read so far, and going back hands it
-/// back. So a scan runs once per session, however often you switch screens.
+fn spawn_category(ctx: Arc<Ctx>, tx: Sender<Found>, sizes: Arc<Mutex<Vec<Seen>>>, category: Category) {
+    std::thread::spawn(move || {
+        let candidates = match category {
+            Category::Dev => dev::scan(&ctx),
+            Category::Cache => cache::scan(&ctx),
+            Category::App => app::scan(&ctx),
+            Category::System => platform::system_junk(&ctx),
+            Category::Browser => platform::browser_leftovers(&ctx),
+            Category::Trash => platform::trash_contents(&ctx),
+            Category::Installers => installers::scan(&ctx),
+            Category::Agents => agents::scan(&ctx),
+            Category::Leftovers => leftovers::scan(&ctx),
+            Category::Apps | Category::Picked => Vec::new(),
+        };
+        candidates.into_par_iter().for_each_with(tx.clone(), |tx, mut item| {
+            // Keep tool-reported sizes (e.g. Docker): their underlying files cannot be read directly.
+            let measure = !item.unknown_size && item.bytes == 0;
+            if measure {
+                item.bytes = disk_usage(&item.path);
+            }
+            // Record tracked sizes before the min_bytes filter so small folders have a baseline for growth detection.
+            if growth::tracked(category)
+                && !item.unknown_size
+                && let Ok(mut sizes) = sizes.lock()
+            {
+                sizes.push(Seen::now(&item.path, item.bytes));
+            }
+            if measure && item.bytes < min_bytes(category) {
+                return;
+            }
+            let _ = tx.send(Found::Item(Box::new(item)));
+        });
+        let _ = tx.send(Found::Done(category));
+    });
+}
+
 pub struct Stream {
     rx: Receiver<Found>,
-    /// Read from `rx` (or handed back by a screen) but not taken yet.
     read: VecDeque<Found>,
-    /// Categories still scanning.
     left: usize,
     started: Instant,
     pub took: Option<Duration>,
-    /// What is selected by default so far: the menu's preview.
     pub bytes: u64,
     pub items: usize,
-    /// Opt-in (Tier 2/3, non-blocked) items found so far.
     pub pick_bytes: u64,
     pub pick_items: usize,
-    /// Blocked items waiting on a running app or tool.
     pub waiting_bytes: u64,
-    /// Something with an unknown size (the Trash without Full Disk Access) is in there.
     pub unknown: bool,
-    /// Sizes measured and not handed to `growth` yet.
     sizes: Arc<Mutex<Vec<Seen>>>,
 }
 
@@ -159,7 +146,6 @@ impl Stream {
         }
     }
 
-    /// Takes the sizes measured so far (see `growth`).
     pub fn sizes(&mut self) -> Vec<Seen> {
         self.sizes.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default()
     }
@@ -168,7 +154,6 @@ impl Stream {
         self.left == 0
     }
 
-    /// Reads whatever has arrived, without waiting.
     pub fn poll(&mut self) {
         while let Ok(found) = self.rx.try_recv() {
             self.note(&found);
@@ -176,7 +161,6 @@ impl Stream {
         }
     }
 
-    /// The next finding, if one is ready.
     pub fn next(&mut self) -> Option<Found> {
         if let Some(found) = self.read.pop_front() {
             return Some(found);
@@ -186,19 +170,17 @@ impl Stream {
         Some(found)
     }
 
-    /// Gives back what a screen took, in order (already counted in the totals).
     pub fn unread(&mut self, found: Vec<Found>) {
         for f in found.into_iter().rev() {
             self.read.push_front(f);
         }
     }
 
-    /// Waits for every scanner; items come back by category, biggest first.
     pub fn collect(&mut self) -> Vec<Item> {
-        let mut all: Vec<Found> = self.read.drain(..).collect();
-        all.extend(self.rx.iter());
-        let mut items: Vec<Item> = all
-            .into_iter()
+        let mut items: Vec<Item> = self
+            .read
+            .drain(..)
+            .chain(self.rx.iter())
             .filter_map(|f| match f {
                 Found::Item(item) => Some(*item),
                 Found::Done(_) => None,
@@ -243,29 +225,23 @@ pub fn children(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// How long since `path` last changed.
 pub fn age(path: &Path) -> Option<Duration> {
     fs::symlink_metadata(path).and_then(|m| m.modified()).ok()?.elapsed().ok()
 }
 
-/// A folder, not a link to one.
 pub fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-/// Why `path` must wait: a running program was started from inside it (a binary an extension
-/// ships, a tool's bundled runtime). When the process list can't be read, nothing is known not
-/// to run.
+/// Fails closed when `procs` is `None` so nothing is deleted if running processes cannot be listed.
 pub fn runs_from(procs: Option<&[String]>, path: &Path) -> Option<String> {
     let Some(procs) = procs else { return Some("can't list running programs".into()) };
     let running = procs.iter().map(Path::new).find(|p| p.starts_with(path))?;
-    let name = running.file_name().map_or_else(|| running.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let name = running.file_name().map_or_else(|| running.to_string_lossy(), OsStr::to_string_lossy);
     Some(format!("{name} runs from here: quit it first"))
 }
 
-/// The `"key": value` pairs of a JSON text, at any depth and in order: string values without
-/// their quotes, other values as written, objects and arrays as `""` (their own pairs follow).
-/// Enough for the few flat facts read from tools' own files, without a JSON library.
+/// Flattened `"key": value` pairs across all JSON depths (objects/arrays yield `""`, followed by their entries).
 pub fn json_pairs(text: &str) -> Vec<(&str, &str)> {
     let mut pairs = Vec::new();
     let mut rest = text;
@@ -290,7 +266,6 @@ pub fn json_pairs(text: &str) -> Vec<(&str, &str)> {
     pairs
 }
 
-/// A JSON string's text up to its closing quote, and what follows that quote.
 fn string_at(s: &str) -> Option<(&str, &str)> {
     let mut escaped = false;
     for (i, c) in s.char_indices() {

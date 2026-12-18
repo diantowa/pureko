@@ -1,7 +1,3 @@
-//! Package-manager download caches (where each lives: `platform::CACHE_SPECS`), the packages
-//! `npx` ran, and Docker's build cache. Where the tool has its own clean command we use it: it
-//! knows its locks, read-only files (Go) and which store entries are still referenced (pnpm).
-
 use super::{Ctx, children, is_real_dir, json_pairs};
 use crate::model::{Action, Category, Item, home_rel};
 use crate::platform::{self, CACHE_SPECS, NPX, Tool};
@@ -11,8 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
-    // In parallel: a probe like `pnpm --version` boots Node and takes about a second, and
-    // Docker answers only as fast as its engine.
+    // Run in parallel: pnpm probe boots Node (~1s) and Docker queries the daemon.
     let (mut items, (npx, docker)) = rayon::join(|| specs(ctx), || rayon::join(|| npx(ctx), || docker(ctx)));
     items.extend(npx);
     items.extend(docker);
@@ -42,15 +37,13 @@ fn specs(ctx: &Ctx) -> Vec<Item> {
         .collect()
 }
 
-/// What `npx` ran, one folder per package, fetched again on its next run. An MCP server an agent
-/// starts through `npx` runs from its folder for as long as the agent does, so a folder whose
-/// package runs waits (see `runs`).
 fn npx(ctx: &Ctx) -> Vec<Item> {
     let packages: Vec<_> = children(&ctx.home.join(NPX)).into_iter().filter(|(_, path)| is_real_dir(path)).collect();
     if packages.is_empty() {
         return Vec::new();
     }
     let running = platform::command_lines();
+    let detail = home_rel(NPX);
     packages
         .into_iter()
         .map(|(hash, path)| {
@@ -58,8 +51,9 @@ fn npx(ctx: &Ctx) -> Vec<Item> {
                 .ok()
                 .and_then(|json| package(&json))
                 .unwrap_or_else(|| (hash.clone(), String::new()));
-            let label = format!("npx · {package} {version}").trim_end().to_string();
-            let mut item = Item::new(Category::Cache, label, path, Action::Remove).with_detail(home_rel(NPX)).with_explain(
+            let version = version.trim_end();
+            let label = if version.is_empty() { format!("npx · {package}") } else { format!("npx · {package} {version}") };
+            let mut item = Item::new(Category::Cache, label, path, Action::Remove).with_detail(detail.clone()).with_explain(
                 format!("Temporary npx package ({package})"),
                 "Downloaded when you or an AI agent ran this package via npx.",
                 "Re-downloaded automatically the next time npx runs it.",
@@ -73,27 +67,25 @@ fn npx(ctx: &Ctx) -> Vec<Item> {
         .collect()
 }
 
-/// The package an `npx` folder was made for, and the versions it asked for: the first of its
-/// `dependencies` (one folder per version asked, so the same package can be there twice).
 fn package(json: &str) -> Option<(String, String)> {
     let pairs = json_pairs(json);
     let at = pairs.iter().position(|(key, _)| *key == "dependencies")?;
     pairs.get(at + 1).map(|(name, version)| ((*name).to_string(), (*version).to_string()))
 }
 
-/// Whether a command line runs this `npx` folder's package: it names the folder, asks for the
-/// package (`npm exec chrome-devtools-mcp@latest`), or is the package itself. Node renames its
-/// process to the program's name (`chrome-devtools-mcp`), which hides the folder it runs from.
-/// Both versions of a package that runs wait: which one it runs can't be told.
+// Node renames its process to the bin name (hiding the npx folder), so match hash, bin name, or package arg.
 fn runs(line: &str, hash: &str, package: &str) -> bool {
+    if line.contains(hash) {
+        return true;
+    }
     let bin = package.rsplit('/').next().unwrap_or(package);
-    let program = line.split_whitespace().next().unwrap_or_default();
-    line.contains(hash)
-        || Path::new(program).file_name().is_some_and(|name| name == bin)
-        || line.split_whitespace().any(|word| unversioned(word) == package)
+    let mut words = line.split_whitespace();
+    let Some(program) = words.next() else { return false };
+    Path::new(program).file_name().is_some_and(|name| name == bin)
+        || unversioned(program) == package
+        || words.any(|word| unversioned(word) == package)
 }
 
-/// `chrome-devtools-mcp@latest` → `chrome-devtools-mcp`; `@scope/name@1.2` → `@scope/name`.
 fn unversioned(word: &str) -> &str {
     let from = usize::from(word.starts_with('@'));
     match word.get(from..).and_then(|rest| rest.find('@')) {
@@ -102,9 +94,7 @@ fn unversioned(word: &str) -> &str {
     }
 }
 
-/// Docker's build cache, which only Docker can see into (its files live in its own disk image
-/// on a Mac and on Windows). Listed only while Docker runs, sized by Docker itself. Images,
-/// containers and volumes are left alone: they can hold work.
+// Docker's build cache lives inside its VM disk image on macOS/Windows; images/containers/volumes stay untouched.
 fn docker(ctx: &Ctx) -> Option<Item> {
     platform::find_program("docker")?;
     let out = platform::command("docker")
@@ -128,23 +118,25 @@ fn docker(ctx: &Ctx) -> Option<Item> {
     (bytes > 0).then_some(item)
 }
 
-/// `1.234GB`, `512.5kB (40%)`: Docker's sizes, in decimal units.
 fn docker_size(text: &str) -> Option<u64> {
     let token = text.split_whitespace().next()?;
     let (number, unit) = token.split_at(token.find(|c: char| c.is_ascii_alphabetic())?);
-    let scale = match unit.to_ascii_uppercase().as_str() {
-        "B" => 1e0,
-        "KB" => 1e3,
-        "MB" => 1e6,
-        "GB" => 1e9,
-        "TB" => 1e12,
-        _ => return None,
+    let scale = if unit.eq_ignore_ascii_case("B") {
+        1e0
+    } else if unit.eq_ignore_ascii_case("KB") {
+        1e3
+    } else if unit.eq_ignore_ascii_case("MB") {
+        1e6
+    } else if unit.eq_ignore_ascii_case("GB") {
+        1e9
+    } else if unit.eq_ignore_ascii_case("TB") {
+        1e12
+    } else {
+        return None;
     };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Some((number.parse::<f64>().ok()? * scale) as u64)
 }
 
-/// `None` when the tool is usable, otherwise why it isn't.
 fn health(t: &Tool) -> Option<String> {
     if platform::find_program(t.program).is_none() {
         return Some(format!("{} is not installed", t.program));
@@ -211,13 +203,11 @@ mod tests {
     fn a_package_runs_under_its_own_name() {
         let hash = "4a1f0c2d9e8b7a65";
         let mcp = "chrome-devtools-mcp";
-        // What `ps` showed for a running MCP server: neither line names the folder.
         assert!(runs("npm exec chrome-devtools-mcp@latest --headless", hash, mcp));
         assert!(runs("chrome-devtools-mcp", hash, mcp));
         assert!(runs("node /Users/me/.npm/_npx/4a1f0c2d9e8b7a65/node_modules/.bin/x", hash, mcp));
         assert!(runs("npx -y @agentclientprotocol/codex-acp@2.2.2", hash, "@agentclientprotocol/codex-acp"));
         assert!(runs("/usr/local/bin/codex-acp --stdio", hash, "@agentclientprotocol/codex-acp"));
-        // A folder that merely shares the name is not the package running.
         assert!(!runs("rg pattern /Users/me/.claude/skills", hash, "skills"));
         assert!(!runs("chrome-devtools-mcp-extra", hash, mcp));
     }
