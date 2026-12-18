@@ -1,16 +1,16 @@
 {
-    "version": "0.3.1",
+    "version": "0.3.2",
     "description": "Frees disk space: build output, caches, temp files and old installers, with a guard that keeps your data safe.",
     "homepage": "https://pureko.diantowa.com",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/diantowa/pureko/releases/download/v0.3.1/pureko-v0.3.1-windows-x64.zip",
-            "hash": "0cdae4055489831f4bcd41ff7d916d74c225553fb7aac6833330be87f1b81faa"
+            "url": "https://github.com/diantowa/pureko/releases/download/v0.3.2/pureko-v0.3.2-windows-x64.zip",
+            "hash": "79532168c634377d349911fb2523b3306cb8ff1169fac307801e9d04649b60ec"
         },
         "arm64": {
-            "url": "https://github.com/diantowa/pureko/releases/download/v0.3.1/pureko-v0.3.1-windows-arm64.zip",
-            "hash": "77a3fe64e8ad06a188a66bdd7d52c35a17938da773f9279202b7deb0d18baef5"
+            "url": "https://github.com/diantowa/pureko/releases/download/v0.3.2/pureko-v0.3.2-windows-arm64.zip",
+            "hash": "76654deda00de4df81c86510822b8e3a49e9b74e3bac1f870b0a8f0e04afdc27"
         }
     },
     "bin": "pureko.exe",
