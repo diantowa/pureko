@@ -7,6 +7,7 @@ use crate::model::{Action, Category, Item, home_rel};
 use crate::platform::{self, CACHE_SPECS, NPX, Tool};
 use rayon::prelude::*;
 use std::fs;
+use std::path::Path;
 use std::process::Stdio;
 
 pub fn scan(ctx: &Ctx) -> Vec<Item> {
@@ -41,8 +42,8 @@ fn specs(ctx: &Ctx) -> Vec<Item> {
 }
 
 /// What `npx` ran, one folder per package, fetched again on its next run. An MCP server an agent
-/// starts through `npx` runs from its folder for as long as the agent does, so a folder named in
-/// a running command line waits.
+/// starts through `npx` runs from its folder for as long as the agent does, so a folder whose
+/// package runs waits (see `runs`).
 fn npx(ctx: &Ctx) -> Vec<Item> {
     let packages: Vec<_> = children(&ctx.home.join(NPX)).into_iter().filter(|(_, path)| is_real_dir(path)).collect();
     if packages.is_empty() {
@@ -52,24 +53,48 @@ fn npx(ctx: &Ctx) -> Vec<Item> {
     packages
         .into_iter()
         .map(|(hash, path)| {
-            let name =
-                fs::read_to_string(path.join("package.json")).ok().and_then(|json| package_name(&json)).unwrap_or_else(|| hash.clone());
-            let mut item = Item::new(Category::Cache, format!("npx · {name}"), path, Action::Remove).with_detail(home_rel(NPX));
+            let (package, version) = fs::read_to_string(path.join("package.json"))
+                .ok()
+                .and_then(|json| package(&json))
+                .unwrap_or_else(|| (hash.clone(), String::new()));
+            let label = format!("npx · {package} {version}").trim_end().to_string();
+            let mut item = Item::new(Category::Cache, label, path, Action::Remove).with_detail(home_rel(NPX));
             item.blocked = match &running {
                 None => Some("can't tell whether it runs".into()),
-                Some(lines) => lines.iter().any(|l| l.contains(&hash)).then(|| format!("{name} is running: stop it first")),
+                Some(lines) => lines.iter().any(|l| runs(l, &hash, &package)).then(|| format!("{package} is running: stop it first")),
             };
             item
         })
         .collect()
 }
 
-/// The package an `npx` folder was made for, with the versions it asked for: the first of its
+/// The package an `npx` folder was made for, and the versions it asked for: the first of its
 /// `dependencies` (one folder per version asked, so the same package can be there twice).
-fn package_name(json: &str) -> Option<String> {
+fn package(json: &str) -> Option<(String, String)> {
     let pairs = json_pairs(json);
     let at = pairs.iter().position(|(key, _)| *key == "dependencies")?;
-    pairs.get(at + 1).map(|(name, version)| format!("{name} {version}").trim_end().to_string())
+    pairs.get(at + 1).map(|(name, version)| ((*name).to_string(), (*version).to_string()))
+}
+
+/// Whether a command line runs this `npx` folder's package: it names the folder, asks for the
+/// package (`npm exec chrome-devtools-mcp@latest`), or is the package itself. Node renames its
+/// process to the program's name (`chrome-devtools-mcp`), which hides the folder it runs from.
+/// Both versions of a package that runs wait: which one it runs can't be told.
+fn runs(line: &str, hash: &str, package: &str) -> bool {
+    let bin = package.rsplit('/').next().unwrap_or(package);
+    let program = line.split_whitespace().next().unwrap_or_default();
+    line.contains(hash)
+        || Path::new(program).file_name().is_some_and(|name| name == bin)
+        || line.split_whitespace().any(|word| unversioned(word) == package)
+}
+
+/// `chrome-devtools-mcp@latest` → `chrome-devtools-mcp`; `@scope/name@1.2` → `@scope/name`.
+fn unversioned(word: &str) -> &str {
+    let from = usize::from(word.starts_with('@'));
+    match word.get(from..).and_then(|rest| rest.find('@')) {
+        Some(at) => word.get(..from + at).unwrap_or(word),
+        None => word,
+    }
 }
 
 /// Docker's build cache, which only Docker can see into (its files live in its own disk image
@@ -139,7 +164,22 @@ mod tests {
     #[test]
     fn names_an_npx_folder_by_its_package() {
         let json = r#"{"dependencies": {"chrome-devtools-mcp": "^1.16.0"}, "_npx": {"packages": ["chrome-devtools-mcp@latest"]}}"#;
-        assert_eq!(package_name(json).as_deref(), Some("chrome-devtools-mcp ^1.16.0"));
-        assert_eq!(package_name("{}"), None);
+        assert_eq!(package(json), Some(("chrome-devtools-mcp".into(), "^1.16.0".into())));
+        assert_eq!(package("{}"), None);
+    }
+
+    #[test]
+    fn a_package_runs_under_its_own_name() {
+        let hash = "4a1f0c2d9e8b7a65";
+        let mcp = "chrome-devtools-mcp";
+        // What `ps` showed for a running MCP server: neither line names the folder.
+        assert!(runs("npm exec chrome-devtools-mcp@latest --headless", hash, mcp));
+        assert!(runs("chrome-devtools-mcp", hash, mcp));
+        assert!(runs("node /Users/me/.npm/_npx/4a1f0c2d9e8b7a65/node_modules/.bin/x", hash, mcp));
+        assert!(runs("npx -y @agentclientprotocol/codex-acp@2.2.2", hash, "@agentclientprotocol/codex-acp"));
+        assert!(runs("/usr/local/bin/codex-acp --stdio", hash, "@agentclientprotocol/codex-acp"));
+        // A folder that merely shares the name is not the package running.
+        assert!(!runs("rg pattern /Users/me/.claude/skills", hash, "skills"));
+        assert!(!runs("chrome-devtools-mcp-extra", hash, mcp));
     }
 }
