@@ -20,6 +20,7 @@ what would go in plain language grouped by risk tier, and remove only what the u
 | Opt-in early warning monitor (0 KB RAM when idle) | `pureko monitor status --json` · `pureko monitor on` · `pureko monitor off` |
 | Check or change settings (`level`, `idle_days`, `set_aside_days`) | `pureko config` · `pureko config get level` · `pureko config <key> <value>` |
 | List, restore or purge set-aside sign-in data | `pureko restore --json` · `pureko restore <id>` · `pureko restore --purge` |
+| Save/merge counts-only AI-agent skill usage summary | `pureko skill --save-usage [--json]` |
 | Check for or install a newer pureko release | `pureko update --check --json` → `pureko update` (after user agrees) |
 
 `pureko uninstall` and `pureko diy` are screens for the user's own terminal. Don't run them; when the
@@ -51,6 +52,7 @@ Trash separately and never pass `trash` in `--only` unless the user explicitly a
 | `system` | `$TMPDIR` entries idle ≥ 1 day, Xcode DerivedData / device support / simulator caches, `/Library/Logs` crash + diagnostic reports (sudo); Flatpak/Snap caches and `~/.xsession-errors` (Linux); crash dumps, shader caches, old Squirrel/Scoop versions (Windows) | rebuilt or not needed |
 | `trash` | `~/.Trash` (macOS), `~/.local/share/Trash` (Linux), Recycle Bin (Windows); macOS size shows `?` without Full Disk Access (then Finder empties it) | gone for good |
 | `installers` | `.dmg` `.pkg` `.iso` `.xip` (macOS), `.deb` `.rpm` `.run` `.iso` `.flatpakref` (Linux), `.exe` `.msi` `.msix` `.appx` `.iso` (Windows) in Downloads; **never cleaned by `--yes`**, only when picked, and then to the Trash | download again |
+| `agents` | Old cached Claude Code plugin versions (active version kept per `installed_plugins.json`), `~/.claude/skills/.trash` and `~/.claude/plugins/.trash` (Tier 1); duplicate real-directory skills in both `~/.claude/skills` and `~/.agents/skills` with diff summary & lock provenance (Tier 3, never preselected, never picks a winner). Stale `.skill-lock.json` entries & unmanaged manual skills appear in `notices` (not junk) | old caches/trash not needed; duplicates move to Trash (`npx skills add …` if tracked, else gone) |
 | `leftovers` | macOS only: `~/Library` folders of apps that are no longer installed, found by bundle id; **never cleaned by `--yes`**, only when picked | gone: the app starts fresh if reinstalled |
 
 Read the exact items and platform details from the `-n --json` output instead of assuming.

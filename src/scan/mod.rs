@@ -1,6 +1,7 @@
 //! Every category scans on its own thread and streams items as soon as each is sized, so the
 //! screen fills in while the slow parts (a deep project walk, a `pnpm --version`) still run.
 
+pub mod agents;
 mod app;
 mod cache;
 pub mod dev;
@@ -34,6 +35,8 @@ fn min_bytes(category: Category) -> u64 {
     match category {
         // Dozens of small per-app caches would bury the ones that matter.
         Category::App => 20_000_000,
+        // Skill/plugin trash and duplicate skill folders are often tens of KB, not MB.
+        Category::Agents => 0,
         _ => 1_000_000,
     }
 }
@@ -82,6 +85,7 @@ pub fn start(ctx: Arc<Ctx>, categories: &[Category], sizes: &Arc<Mutex<Vec<Seen>
                 Category::Browser => platform::browser_leftovers(&ctx),
                 Category::Trash => platform::trash_contents(&ctx),
                 Category::Installers => installers::scan(&ctx),
+                Category::Agents => agents::scan(&ctx),
                 Category::Leftovers => leftovers::scan(&ctx),
                 Category::Apps | Category::Picked => Vec::new(),
             };

@@ -26,6 +26,7 @@ mod trace;
 mod ui;
 mod uninstall;
 mod update;
+mod usage;
 mod watch;
 
 use anyhow::{Context, Result};
@@ -136,11 +137,14 @@ enum Cmd {
         #[arg(long)]
         remove: bool,
         /// Also install Claude Code's SessionStart check hook and `ask` permission guardrails.
-        #[arg(long, conflicts_with_all = ["remove", "remove_hook"])]
+        #[arg(long, conflicts_with_all = ["remove", "remove_hook", "save_usage"])]
         hook: bool,
         /// Remove only the Claude Code hook and `ask` guardrails, keeping SKILL.md.
-        #[arg(long, conflicts_with = "remove")]
+        #[arg(long, conflicts_with_all = ["remove", "save_usage"])]
         remove_hook: bool,
+        /// Extract & merge counts-only skill usage from local Claude/Codex logs into skill-usage.json.
+        #[arg(long, conflicts_with_all = ["remove", "hook", "remove_hook"])]
+        save_usage: bool,
     },
     /// Fast, low-memory disk health check (silent when normal; `--json` or `--hook`).
     Check {
@@ -190,8 +194,16 @@ enum Cmd {
 }
 
 const DEV: [Category; 1] = [Category::Dev];
-const JUNK: [Category; 7] =
-    [Category::Cache, Category::App, Category::System, Category::Browser, Category::Trash, Category::Installers, Category::Leftovers];
+const JUNK: [Category; 8] = [
+    Category::Cache,
+    Category::App,
+    Category::System,
+    Category::Browser,
+    Category::Trash,
+    Category::Installers,
+    Category::Agents,
+    Category::Leftovers,
+];
 
 /// Leftovers are of apps, which only a Mac lists so far.
 fn on_this_system(of: &[Category]) -> Vec<Category> {
@@ -246,12 +258,13 @@ fn run() -> Result<()> {
                     | Cmd::Config { .. }
                     | Cmd::Restore { target: None, all: false, purge: false }
                     | Cmd::Check { hook: false }
+                    | Cmd::Skill { save_usage: true, .. }
                     | Cmd::Monitor { action: monitor::MonitorAction::Status }
             )
         )
     {
         anyhow::bail!(
-            "--json is only for previews (pureko, dev, junk), trace, config, `restore` list, `check`, `monitor status`, and `update --check`"
+            "--json is only for previews (pureko, dev, junk), trace, config, `restore` list, `check`, `skill --save-usage`, `monitor status`, and `update --check`"
         );
     }
     let home = platform::home()?;
@@ -260,7 +273,8 @@ fn run() -> Result<()> {
 
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     match &cli.cmd {
-        Some(Cmd::Skill { remove, hook, remove_hook }) => return skill::run(&home, *remove, *hook, *remove_hook),
+        Some(Cmd::Skill { save_usage: true, .. }) => return usage::run_cli(&home, cli.json),
+        Some(Cmd::Skill { remove, hook, remove_hook, .. }) => return skill::run(&home, *remove, *hook, *remove_hook),
         Some(Cmd::Update { check, version }) => return update::run(&home, *check, version.as_deref(), cli.json),
         Some(Cmd::Config { args }) => return config::run_cli(&home, args, cli.json),
         Some(Cmd::Setup) => return setup::run(&home, interactive),
@@ -508,18 +522,21 @@ impl Env {
         for item in items.iter_mut().filter(|i| matches!(i.action, Action::AdminEmpty)) {
             item.blocked.get_or_insert_with(|| "needs sudo: run pureko in a terminal".to_string());
         }
+        let notices = if categories.contains(&Category::Agents) { scan::agents::notices(&self.home) } else { Vec::new() };
         if self.cli.json {
-            println!("{}", json::scan_preview(&items, &grown, self.free(), &self.home));
+            println!("{}", json::scan_preview(&items, &grown, &notices, self.free(), &self.home));
             return Ok(Flow::Finished);
         }
         clear_line();
         if items.is_empty() {
             println!("Nothing to clean. 🐟");
+            print_notices(&notices);
             growth::print(&grown, &self.home);
             return Ok(Flow::Finished);
         }
         print_blocked(&items);
         print_preview(&items);
+        print_notices(&notices);
         growth::print(&grown, &self.home);
         if !self.cli.yes {
             if !self.cli.dry_run {
@@ -602,6 +619,9 @@ impl Env {
             print_waiting(waiting);
             return Ok(());
         }
+        if usage::has_agent_logs(&chosen, &self.home) {
+            self.maybe_save_usage();
+        }
         let before = self.free();
         let guard = self.guard();
         let count = chosen.len();
@@ -682,6 +702,29 @@ impl Env {
         }
         Ok(())
     }
+
+    /// Offers to snapshot counts-only skill usage before cleaning AI-agent logs (interactive),
+    /// or merges it automatically without prompting when running non-interactively / with `--yes`.
+    fn maybe_save_usage(&self) {
+        let dest = model::tilde(&usage::summary_path(&self.home), &self.home);
+        if self.interactive && !self.cli.yes {
+            print!("Save counts-only skill usage summary before cleaning agent logs ({dest})? [Y/n] ");
+            let _ = std::io::stdout().flush();
+            let mut answer = String::new();
+            if std::io::stdin().read_line(&mut answer).is_err() {
+                return;
+            }
+            let trimmed = answer.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && !matches!(trimmed.as_str(), "y" | "yes") {
+                return;
+            }
+        }
+        if let Ok(report) = usage::save_merged(&self.home)
+            && (report.new_uses > 0 || report.total_skills > 0)
+        {
+            println!("Saved skill usage summary ({} skills, +{} new uses) to {dest}.", report.total_skills, report.new_uses);
+        }
+    }
 }
 
 /// What the progress line shows while cleaning.
@@ -710,6 +753,16 @@ fn print_preview(items: &[Item]) {
     }
     if scan::dev::needs_cargo_tip(items) {
         println!("\nTip: {}", scan::dev::CARGO_TIP);
+    }
+}
+
+fn print_notices(notices: &[String]) {
+    if notices.is_empty() {
+        return;
+    }
+    println!("\nNotes (not junk, nothing deleted):");
+    for note in notices {
+        println!("  · {note}");
     }
 }
 

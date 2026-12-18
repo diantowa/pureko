@@ -349,3 +349,116 @@ fn active_rust_target_offers_smart_trim_without_preselecting_it() {
     assert!(run(&["dev", "--yes"]).status.success());
     assert!(inc.exists() && cross.exists() && fresh_dep.exists(), "--yes must not touch active Rust project");
 }
+
+#[test]
+fn agent_skill_hygiene_and_usage_summary_work_end_to_end() {
+    let home = fresh_home("e2e-agents");
+    let no_tools = home.join("empty-bin");
+    fs::create_dir_all(&no_tools).unwrap();
+
+    // 1. Fake plugin cache with active version + 2 old versions.
+    let active_ver = home.join(".claude/plugins/cache/mkt/frontend-design/1.1.1");
+    let old_ver = home.join(".claude/plugins/cache/mkt/frontend-design/1.0.0");
+    fill(&active_ver.join("plugin.js"), 16_384);
+    fill(&old_ver.join("plugin.js"), 16_384);
+    let manifest = format!(
+        "{{\"version\":2,\"plugins\":{{\"frontend-design@mkt\":[{{\"scope\":\"user\",\"installPath\":\"{}\"}}]}}}}",
+        active_ver.display().to_string().replace('\\', "\\\\")
+    );
+    fs::write(home.join(".claude/plugins/installed_plugins.json"), manifest).unwrap();
+
+    // 2. Fake .trash under ~/.claude/skills/.trash
+    let trash_entry = home.join(".claude/skills/.trash/old-1/SKILL.md");
+    fill(&trash_entry, 4096);
+
+    // 3. Duplicate real-directory skill (different content) + lockfile with managed & stale entry.
+    let dup_claude = home.join(".claude/skills/my-dup");
+    let dup_agents = home.join(".agents/skills/my-dup");
+    fs::create_dir_all(&dup_claude).unwrap();
+    fs::create_dir_all(&dup_agents).unwrap();
+    fs::write(dup_claude.join("SKILL.md"), "edited locally").unwrap();
+    fs::write(dup_agents.join("SKILL.md"), "upstream copy").unwrap();
+
+    let manual_skill = home.join(".agents/skills/hand-rolled");
+    fs::create_dir_all(&manual_skill).unwrap();
+    fs::write(manual_skill.join("SKILL.md"), "hand-written").unwrap();
+
+    let lock = r#"{
+  "skills": {
+    "my-dup": { "source": "acme/skills", "sourceUrl": "https://github.com/acme/skills.git" },
+    "stale-skill": { "source": "acme/old", "sourceUrl": "https://github.com/acme/old.git" }
+  }
+}"#;
+    fs::write(home.join(".agents/.skill-lock.json"), lock).unwrap();
+
+    // 4. Fake Claude + Codex session logs + ~/.codex/log (agent logs to clean).
+    let claude_proj = home.join(".claude/projects/demo");
+    fs::create_dir_all(&claude_proj).unwrap();
+    fs::write(
+        claude_proj.join("s1.jsonl"),
+        concat!(
+            "{\"type\":\"user\",\"timestamp\":\"2026-12-10T01:00:00Z\",\"cwd\":\"/proj/one\",\"message\":{\"content\":\"secret prompt text /Users/me/.agents/skills/not-used/SKILL.md\"}}\n",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-11T02:00:00Z\",\"cwd\":\"/proj/one\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{\"skill\":\"my-dup\"}}]}}\n"
+        ),
+    )
+    .unwrap();
+    let codex_log = home.join(".codex/log/old.log");
+    fill(&codex_log, 21 * MB);
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pureko"))
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &no_tools)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // Preview `junk --only agents -n --json` reports old cache (Tier 1), .trash (Tier 1),
+    // both duplicate copies (Tier 3 with diff & reinstall command), and notices for stale lock + unmanaged skill.
+    let prev = run(&["junk", "--only", "agents", "-n", "--json"]);
+    let out = String::from_utf8_lossy(&prev.stdout);
+    assert!(prev.status.success(), "agents preview failed: {}", String::from_utf8_lossy(&prev.stderr));
+    assert!(out.contains("\"category\":\"agents\""), "missing agents category:\n{out}");
+    assert!(out.contains("plugin cache · frontend-design 1.0.0"), "missing old plugin version:\n{out}");
+    assert!(!out.contains("1.1.1"), "active plugin version must not appear:\n{out}");
+    assert!(out.contains("Claude skills .trash"), "missing skills .trash:\n{out}");
+    assert!(out.contains("duplicate skill · my-dup (~/.claude)"), "missing claude dup:\n{out}");
+    assert!(out.contains("duplicate skill · my-dup (~/.agents)"), "missing agents dup:\n{out}");
+    assert!(out.contains("1 changed"), "missing diff summary:\n{out}");
+    assert!(out.contains("npx skills add acme/skills -s my-dup"), "missing reinstall command:\n{out}");
+    assert!(out.contains("\"notices\":["), "missing notices field:\n{out}");
+    assert!(out.contains("stale-skill"), "stale lock should be reported in notices:\n{out}");
+    assert!(out.contains("hand-rolled"), "unmanaged skill should be reported in notices:\n{out}");
+
+    // `--yes` cleans ONLY Tier 1 (old plugin cache + .trash); active version & both duplicates survive!
+    let clean_agents = run(&["junk", "--only", "agents", "--yes"]);
+    assert!(clean_agents.status.success(), "agents clean failed: {}", String::from_utf8_lossy(&clean_agents.stderr));
+    assert!(!old_ver.exists(), "old plugin version should be removed");
+    assert!(active_ver.exists(), "active plugin version must stay");
+    assert!(!trash_entry.exists(), "skills .trash entry should be emptied");
+    assert!(dup_claude.exists() && dup_agents.exists(), "tier 3 duplicates must never be removed by --yes");
+    assert!(manual_skill.exists(), "manual skill must stay");
+
+    // `pureko delete` on an unmanaged manual skill refuses without --risky.
+    let del_manual = run(&["delete", &manual_skill.display().to_string(), "--yes"]);
+    assert!(!del_manual.status.success(), "deleting unmanaged skill without --risky must be refused");
+    assert!(String::from_utf8_lossy(&del_manual.stderr).contains("no record of where this came from"));
+
+    // Cleaning agent logs (`--only app --yes`) saves counts-only `skill-usage.json` before cleaning logs.
+    let clean_app = run(&["junk", "--only", "app", "--yes"]);
+    assert!(clean_app.status.success(), "app clean failed: {}", String::from_utf8_lossy(&clean_app.stderr));
+    let usage_file = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/pureko/skill-usage.json")
+    } else {
+        home.join(".local/share/pureko/skill-usage.json")
+    };
+    let usage_json = fs::read_to_string(&usage_file).expect("skill-usage.json should be written");
+    assert!(usage_json.contains("\"my-dup\""), "used skill should be counted:\n{usage_json}");
+    assert!(!usage_json.contains("not-used"), "prompt-only skill must not count:\n{usage_json}");
+    assert!(!usage_json.contains("secret prompt text"), "prompt text must never be stored:\n{usage_json}");
+}

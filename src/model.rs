@@ -20,7 +20,9 @@ pub enum Category {
     Trash,
     /// Installers left in Downloads.
     Installers,
-    /// What apps you deleted still keep (macOS).
+    /// Old AI-agent plugin cache versions, skill/plugin trash, and duplicate skill folders.
+    Agents,
+    /// Leftovers of apps you deleted (macOS).
     Leftovers,
     /// An app and its leftovers (uninstall). Not a scan category.
     #[value(skip)]
@@ -31,8 +33,8 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Self; 8] =
-        [Self::Dev, Self::Cache, Self::App, Self::System, Self::Browser, Self::Trash, Self::Installers, Self::Leftovers];
+    pub const ALL: [Self; 9] =
+        [Self::Dev, Self::Cache, Self::App, Self::System, Self::Browser, Self::Trash, Self::Installers, Self::Agents, Self::Leftovers];
 
     pub fn title(self) -> &'static str {
         use crate::platform::TEXT;
@@ -44,6 +46,7 @@ impl Category {
             Self::Browser => TEXT.browser_title,
             Self::Trash => TEXT.trash,
             Self::Installers => "Old installers",
+            Self::Agents => "AI agent skills & plugins",
             Self::Leftovers => "Leftovers of deleted apps",
             Self::Apps => "Apps",
             Self::Picked => "Your picks",
@@ -61,6 +64,7 @@ impl Category {
             Self::Browser => TEXT.browser_hint,
             Self::Trash => "files you deleted",
             Self::Installers => "you pick these",
+            Self::Agents => "old plugin caches, trash, duplicates",
             Self::Leftovers => "you pick these",
             Self::Apps => "with what they leave behind",
             Self::Picked => "marked by you",
@@ -86,6 +90,11 @@ impl Category {
             Self::Browser => TEXT.browser,
             Self::Trash => TEXT.trash_about,
             Self::Installers => TEXT.installers,
+            Self::Agents => {
+                "Old cached versions of Claude Code plugins (active version stays untouched per installed_plugins.json), \
+                 skill and plugin .trash folders, and duplicate real-directory skill copies found in both \
+                 ~/.claude/skills and ~/.agents/skills. Duplicate skills are never preselected and move to the Trash."
+            }
             Self::Leftovers => {
                 "What apps you already deleted still keep in your Library: their settings, caches and data. Found by the \
                  app's id, and only when that app is nowhere on this Mac (not in Applications, not anywhere Spotlight \
@@ -105,6 +114,7 @@ impl Category {
             Self::Browser => "browser",
             Self::Trash => "trash",
             Self::Installers => "installers",
+            Self::Agents => "agents",
             Self::Leftovers => "leftovers",
             Self::Apps => "apps",
             Self::Picked => "picked",
@@ -155,6 +165,11 @@ impl Category {
                 "App installer in Downloads",
                 "An installer left behind after downloading an app.",
                 "Moved to the Trash first; download again from the vendor if needed.",
+            ),
+            Self::Agents => (
+                "AI agent plugin cache, trash, or duplicate skill",
+                "Old plugin versions left after updates, trashed entries, or duplicated skill folders.",
+                "Old plugin versions and .trash can be removed safely; duplicate or manual skills move to the Trash.",
             ),
             Self::Leftovers => (
                 "Leftover files of a deleted app",

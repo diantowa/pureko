@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.3
+
+- AI-agent skill & plugin hygiene (`Category::Agents`, `--only agents`, included in `pureko junk`):
+  - Prunes old cached Claude Code plugin versions under `~/.claude/plugins/cache`, trusting
+    `~/.claude/plugins/installed_plugins.json` (`installPath`) rather than mtime and skipping when
+    the manifest is absent or unreadable (Tier 1).
+  - Empties leftover `~/.claude/skills/.trash` and `~/.claude/plugins/.trash` folders (Tier 1).
+  - Detects duplicate real-directory skill copies existing in both `~/.claude/skills/<name>` and
+    `~/.agents/skills/<name>`, listing both copies as Tier 3 (Trash, never preselected, never
+    picking a winner) with a content diff summary and lock provenance (`npx skills add <source> -s
+    <name>` or `"No record of where this came from; once removed, it's gone."`).
+  - Reports stale `~/.agents/.skill-lock.json` entries and unmanaged manual skills as non-junk
+    advisories (`notices` in `-n --json` and CLI notes), and guards manual skills in `pureko delete`
+    with `--risky` + 3-day set-aside on Unix.
+- Counts-only AI-agent skill usage preservation (`skill-usage.json` in `platform::data_dir`):
+  - Extracts and idempotently merges Claude Code and Codex skill invocations (names, counts,
+    session/project counts, last-used date, and agents — never prompt text, file contents, or
+    message bodies).
+  - Offered before cleaning agent logs interactively (and auto-merged on `--yes`), or runnable
+    anytime with `pureko skill --save-usage [--json]`.
+
 ## 0.3.2
 
 - Configurable `keymap` setting (`standard` default, `vim` opt-in) in `config.toml`, `pureko setup`

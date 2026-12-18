@@ -290,6 +290,12 @@ fn danger(path: &Path, meta: &fs::Metadata, home: &Path) -> Option<&'static str>
     if crate::scan::login::is_or_has_sign_in(path) {
         return Some("holds sign-in data (cookies, saved logins or site storage): you will be signed out");
     }
+    if let Some(prov) = crate::scan::agents::provenance(home, path) {
+        return Some(match prov {
+            crate::scan::agents::SkillProvenance::Unmanaged => "no record of where this came from; once removed, it's gone",
+            crate::scan::agents::SkillProvenance::Managed => "an installed AI-agent skill (reinstallable with `npx skills add`)",
+        });
+    }
     match path.strip_prefix(home.join("Library")) {
         Ok(rel) => rel
             .components()
@@ -312,6 +318,9 @@ fn should_set_aside(path: &Path, home: &Path) -> bool {
     }
     #[cfg(unix)]
     {
+        if matches!(crate::scan::agents::provenance(home, path), Some(crate::scan::agents::SkillProvenance::Unmanaged)) {
+            return true;
+        }
         if !crate::scan::login::is_or_has_sign_in(path) {
             return false;
         }
