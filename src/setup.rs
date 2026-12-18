@@ -68,10 +68,10 @@ fn ask_all(home: &Path, current: &Config) -> Result<Config> {
         }
     }
 
-    // 3. Set-aside safety window (macOS & Linux).
+    // 3. Set-aside safety window & optional OS-scheduled monitor (macOS & Linux).
     #[cfg(unix)]
     {
-        let n = if agents.is_empty() { 2 } else { 3 };
+        let mut n = if agents.is_empty() { 2 } else { 3 };
         println!("\n{n}. When you remove an installed app's sign-in data, pureko sets it aside first.");
         let ans = prompt(&format!("   Days to keep before auto-removing (1-30) [{}]: ", cfg.set_aside_days))?;
         if !ans.is_empty() {
@@ -79,6 +79,23 @@ fn ask_all(home: &Path, current: &Config) -> Result<Config> {
                 Ok(d) if (1..=30).contains(&d) => cfg.set_aside_days = d,
                 _ => println!("   Keeping {} days.", cfg.set_aside_days),
             }
+        }
+        n += 1;
+        println!("\n{n}. Early warning monitor: checks every {} min via the OS scheduler (0 KB RAM when idle).", cfg.monitor_interval_mins);
+        let default_hint = if cfg.monitor { "[Y/n]" } else { "[y/N]" };
+        let mon_ans = prompt(&format!("   Enable scheduled disk monitor? {default_hint}: "))?;
+        let want_monitor = match mon_ans.to_ascii_lowercase().as_str() {
+            "" => cfg.monitor,
+            "y" | "yes" => true,
+            "n" | "no" => false,
+            _ => cfg.monitor,
+        };
+        if want_monitor && !cfg.monitor {
+            if let Err(e) = crate::monitor::enable(home, &mut cfg) {
+                println!("   (couldn't enable monitor: {e:#}; try `pureko monitor on` later)");
+            }
+        } else if !want_monitor && cfg.monitor {
+            let _ = crate::monitor::disable(home, &mut cfg);
         }
     }
 

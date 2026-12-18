@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `pureko monitor` (`on`, `off`, `status [--json]`, `run`) on macOS and Linux: opt-in early-warning
+  disk checks registered with the OS scheduler (`launchd` LaunchAgent on macOS, `systemd --user`
+  timer on Linux — 0 KB RAM resident when idle). Checks every 30 min (`monitor_interval_mins`) for
+  low disk space (`< low_disk_gb`, default 10 GB), fast-growing folders, deleted files held open
+  > 1 GB, and huge active logs; notifies once per incident (and again only if 2× worse) via OS
+  notifications and persists alerts for headless terminals and Claude Code's `SessionStart` hook.
 - `pureko check` (`--json`, `--hook`), `pureko skill --hook`, and `pureko cut <file> --yes`:
   - `pureko check` runs sequentially without rayon or `lsof` (under 5 MB RSS and 200 ms), stays
     silent when everything is normal, and flags low free disk space, huge actively-written logs or

@@ -307,6 +307,7 @@ Not cleaned on purpose:
 | `pureko skill [--hook \| --remove-hook \| --remove]` | set up, or take away, the skill and optional Claude Code SessionStart hook |
 | `pureko check [--json \| --hook]` | fast, low-memory disk health check (silent when normal) |
 | `pureko cut <file> [--yes]` | cut an actively-written log file to 0 bytes in place |
+| `pureko monitor [on \| off \| status \| run]` | opt-in 30m scheduled disk checks (0 KB RAM when idle; macOS and Linux) |
 | `pureko update [--check] [--version vX.Y.Z]` | check for or install a newer release (macOS and Linux) |
 | `pureko config [get <key> \| <key> <value>]` | view or change settings in `~/.config/pureko/config.toml` |
 | `pureko setup` | run the short guided setup (explanation level, AI agents, safety window) |
@@ -424,8 +425,9 @@ script, or by an agent that read the wrong web page. So:
   [Files pureko keeps](#files-pureko-keeps)). pureko refuses to delete it.
 - **File names can't fake the output.** Control characters in names are shown as `?`, so a crafted
   name can't recolour the screen or forge a line, and targets containing them are refused.
-- **No telemetry, no daemon, no background network.** pureko never opens a network connection unless
-  you explicitly run `pureko update`. It runs when you run it, and only then.
+- **No telemetry, no daemon (unless you turn monitor on), no background network.** `pureko monitor on`
+  uses your OS scheduler (`launchd` / `systemd --user` timer) so 0 KB of RAM stays resident when
+  idle. pureko never opens a network connection unless you explicitly run `pureko update`.
 
 Found a way around any of this? See [SECURITY.md](SECURITY.md).
 

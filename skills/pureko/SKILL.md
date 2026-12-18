@@ -17,6 +17,7 @@ what would go in plain language grouped by risk tier, and remove only what the u
 | Free space: junk pureko recognises by itself | `pureko dev -n --json` · `pureko junk -n --json` (or `pureko -n --json --only …`) |
 | Remove something specific: an app, an app's leftovers, a file | `pureko trace <app> --json` → `pureko trash <target>...` / `pureko delete <target>...` |
 | The disk keeps filling by itself: find what writes | `pureko watch --for 60` · `pureko check --json` · `pureko cut <file> --yes` |
+| Opt-in early warning monitor (0 KB RAM when idle) | `pureko monitor status --json` · `pureko monitor on` · `pureko monitor off` |
 | Check or change settings (`level`, `idle_days`, `set_aside_days`) | `pureko config` · `pureko config get level` · `pureko config <key> <value>` |
 | List, restore or purge set-aside sign-in data | `pureko restore --json` · `pureko restore <id>` · `pureko restore --purge` |
 | Check for or install a newer pureko release | `pureko update --check --json` → `pureko update` (after user agrees) |

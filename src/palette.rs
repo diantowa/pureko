@@ -31,6 +31,7 @@ struct Entry {
 #[derive(Clone, Copy)]
 enum Action {
     Set(&'static str, &'static str),
+    Monitor(bool),
     Setup,
 }
 
@@ -44,6 +45,8 @@ const ENTRIES: &[Entry] = &[
     Entry { cmd: "set_aside_days 1", desc: "keep set-aside sign-ins for 1 day", action: Action::Set("set_aside_days", "1") },
     Entry { cmd: "set_aside_days 3", desc: "keep set-aside sign-ins for 3 days", action: Action::Set("set_aside_days", "3") },
     Entry { cmd: "set_aside_days 7", desc: "keep set-aside sign-ins for 7 days", action: Action::Set("set_aside_days", "7") },
+    Entry { cmd: "monitor on", desc: "enable 30m scheduled disk checks (0 KB idle)", action: Action::Monitor(true) },
+    Entry { cmd: "monitor off", desc: "disable scheduled disk checks", action: Action::Monitor(false) },
     Entry { cmd: "setup", desc: "run guided setup again", action: Action::Setup },
 ];
 
@@ -104,6 +107,7 @@ impl Palette {
         if let Some(entry) = matches.get(self.cursor) {
             return match entry.action {
                 Action::Setup => Outcome::RunSetup,
+                Action::Monitor(on) => apply_monitor(home, cfg, on),
                 Action::Set(k, v) => apply_setting(home, cfg, k, v),
             };
         }
@@ -159,6 +163,22 @@ fn apply_setting(home: &Path, cfg: &mut Config, key: &str, value: &str) -> Outco
     }
 }
 
+fn apply_monitor(home: &Path, cfg: &mut Config, on: bool) -> Outcome {
+    #[cfg(windows)]
+    {
+        let _ = (home, cfg, on);
+        Outcome::Close(Some("monitor is not on Windows yet".to_string()))
+    }
+    #[cfg(unix)]
+    {
+        let res = if on { crate::monitor::enable(home, cfg) } else { crate::monitor::disable(home, cfg) };
+        match res {
+            Ok(()) => Outcome::Close(Some(if on { "monitor = on".into() } else { "monitor = off".into() })),
+            Err(e) => Outcome::Close(Some(format!("monitor: {e:#}"))),
+        }
+    }
+}
+
 fn is_active(action: Action, cfg: &Config) -> bool {
     match action {
         Action::Set("level", "plain") => cfg.level == Level::Plain,
@@ -166,6 +186,7 @@ fn is_active(action: Action, cfg: &Config) -> bool {
         Action::Set("level", "full") => cfg.level == Level::Full,
         Action::Set("idle_days", v) => v.parse::<u64>().ok() == Some(cfg.idle_days),
         Action::Set("set_aside_days", v) => v.parse::<u64>().ok() == Some(cfg.set_aside_days),
+        Action::Monitor(on) => cfg.monitor == on,
         _ => false,
     }
 }

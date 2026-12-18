@@ -13,6 +13,7 @@ mod json;
 mod logo;
 mod menu;
 mod model;
+mod monitor;
 mod palette;
 mod platform;
 mod scan;
@@ -149,6 +150,12 @@ enum Cmd {
         #[arg(value_name = "FILE")]
         file: String,
     },
+    /// Opt-in scheduled disk checks via the OS scheduler (0 KB RAM when idle; macOS and Linux).
+    Monitor {
+        /// `on`, `off`, `status` (default), or `run` (one check pass).
+        #[arg(value_enum, default_value_t = monitor::MonitorAction::Status)]
+        action: monitor::MonitorAction,
+    },
     /// Check for a newer release, or download and install it (macOS and Linux).
     Update {
         /// Only check whether a newer version is out; download nothing.
@@ -235,10 +242,13 @@ fn run() -> Result<()> {
                     | Cmd::Config { .. }
                     | Cmd::Restore { target: None, all: false, purge: false }
                     | Cmd::Check { hook: false }
+                    | Cmd::Monitor { action: monitor::MonitorAction::Status }
             )
         )
     {
-        anyhow::bail!("--json is only for previews (pureko, dev, junk), trace, config, `restore` list, `check`, and `update --check`");
+        anyhow::bail!(
+            "--json is only for previews (pureko, dev, junk), trace, config, `restore` list, `check`, `monitor status`, and `update --check`"
+        );
     }
     let home = platform::home()?;
     // Expire any past-due set-aside items opportunistically (no daemon; 1 stat when empty).
@@ -258,6 +268,10 @@ fn run() -> Result<()> {
             let user_dir = platform::user_dir();
             let guard = guard::Guard::new(&home, user_dir.as_deref());
             return check::cut_cli(&home, file, &guard, cli.dry_run, cli.yes, interactive);
+        }
+        Some(Cmd::Monitor { action }) => {
+            let mut cfg = config::load(&home);
+            return monitor::run_cli(&home, *action, &mut cfg, cli.json);
         }
         Some(Cmd::Restore { target, all, purge }) => {
             let procs = if target.is_some() || *all { platform::processes() } else { None };
@@ -322,7 +336,8 @@ fn run() -> Result<()> {
             | Cmd::Setup
             | Cmd::Restore { .. }
             | Cmd::Check { .. }
-            | Cmd::Cut { .. },
+            | Cmd::Cut { .. }
+            | Cmd::Monitor { .. },
         ) => return Ok(()),
         None if screens && env.cli.only.is_empty() => return env.menu(),
         None => env.clean(&env.categories(&Category::ALL), None, false)?,

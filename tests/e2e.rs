@@ -274,3 +274,39 @@ fn check_cut_and_claude_hook_work_end_to_end() {
     assert!(run(&["cut", &live_log.display().to_string(), "--yes"]).status.success());
     assert_eq!(fs::metadata(&live_log).unwrap().len(), 0);
 }
+
+#[test]
+fn monitor_status_and_run_work_without_touching_host_scheduler() {
+    let home = fresh_home("e2e-stage5");
+    let no_tools = home.join("empty-bin");
+    fs::create_dir_all(&no_tools).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pureko"))
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &no_tools)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let st = run(&["monitor", "status", "--json"]);
+    assert!(st.status.success(), "monitor status failed: {}", String::from_utf8_lossy(&st.stderr));
+    let st_out = String::from_utf8_lossy(&st.stdout);
+    assert!(st_out.contains("\"enabled\":false") && st_out.contains("\"interval_mins\":30"), "unexpected status:\n{st_out}");
+
+    // `pureko monitor run` runs one pass cleanly without errors (and persists alerts if low_disk_gb is huge).
+    assert!(run(&["config", "low_disk_gb", "500"]).status.success());
+    let run_out = run(&["monitor", "run"]);
+    assert!(run_out.status.success(), "monitor run failed: {}", String::from_utf8_lossy(&run_out.stderr));
+
+    // When free disk < 500 GB on the test machine, `pureko check --json` surfaces the persisted alert.
+    let chk = run(&["check", "--json"]);
+    assert!(chk.status.success());
+    let chk_out = String::from_utf8_lossy(&chk.stdout);
+    assert!(chk_out.contains("\"low_disk_gb\":500"), "unexpected check json:\n{chk_out}");
+}

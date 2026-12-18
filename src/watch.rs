@@ -83,7 +83,7 @@ impl Look {
 
 /// Where things grow on their own: each app's caches and logs, Electron apps' logs, AI agents'
 /// logs and the temp folder. Listed again at every look, so a folder made meanwhile is seen.
-fn places(home: &Path) -> Vec<PathBuf> {
+pub fn places(home: &Path) -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = Vec::new();
     for rel in platform::APP_CACHES.iter().chain(platform::APP_LOGS) {
         places.extend(children(&home.join(rel)).into_iter().map(|(_, path)| path));
