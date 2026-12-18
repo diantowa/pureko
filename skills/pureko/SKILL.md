@@ -17,6 +17,8 @@ what would go in plain language grouped by risk tier, and remove only what the u
 | Free space: junk pureko recognises by itself | `pureko dev -n --json` · `pureko junk -n --json` (or `pureko -n --json --only …`) |
 | Remove something specific: an app, an app's leftovers, a file | `pureko trace <app> --json` → `pureko trash <target>...` / `pureko delete <target>...` |
 | The disk keeps filling by itself: find what writes | `pureko watch --for 60` |
+| Check or change settings (`level`, `idle_days`, `set_aside_days`) | `pureko config` · `pureko config get level` · `pureko config <key> <value>` |
+| List, restore or purge set-aside sign-in data | `pureko restore --json` · `pureko restore <id>` · `pureko restore --purge` |
 | Check for or install a newer pureko release | `pureko update --check --json` → `pureko update` (after user agrees) |
 
 `pureko uninstall` and `pureko diy` are screens for the user's own terminal. Don't run them; when the
@@ -57,10 +59,12 @@ Read the exact items and platform details from the `-n --json` output instead of
 1. **Preview with `--json` first.** `pureko dev -n --json`, `pureko junk -n --json` and
    `pureko -n --json --only …` are read-only; run them without asking. They never delete anything.
 2. **Translate to plain language, grouped by tier — never dump bare paths.**
+   - Check the user's preferred style with `pureko config get level` (`plain` default, `technical`, or
+     `full`) when helpful, and match it.
    - Read `what`, `why`, `comes_back`, `loses` and `blocked` straight from the JSON; never guess what
      an unfamiliar folder name (like `Citro Labs` or `wonder-client-updater`) is.
-   - Lead with the consequence for the user in plain language (default style), unless the user asks
-     for technical paths or full details. Never paste raw JSON or a wall of paths.
+   - In `plain` mode (default), lead with the consequence for the user in everyday words. Never paste
+     raw JSON or a wall of paths.
    - Group your summary into:
      - **Safe to clean (Tier 1 — comes back by itself):** total and biggest items, saying briefly what
        they are and that they rebuild/re-download automatically. Mention the Trash separately if
@@ -107,6 +111,10 @@ path or `tcc:<bundle id>` (the privacy permissions macOS remembers: camera, scre
    Trash is emptied) or delete (frees space now, no undo)? **Default to `trash`.**
 9. **`--risky` only for the ⚠ items the user agreed to lose, by name.** `delete` refuses ⚠ targets without it
    (`trash` doesn't need it, it can be undone). Never add `--risky` to get past a refusal on your own.
+   On macOS and Linux, when `pureko delete --risky` targets sign-in data of an installed app or active
+   tool (like a browser profile in `~/.cache`), pureko **sets it aside** for `set_aside_days` (default
+   3 days) instead of deleting it outright — tell the user it was set aside, when it auto-removes, and
+   that `pureko restore` puts it back (or `pureko restore --purge` frees the space right away).
 10. **All or nothing.** If any target is refused (`✗` lines, exit 1), nothing was touched. Tell the user why
     in their words, fix the list (drop it, or ask them to quit the app), and run again. Don't retry piece by
     piece to get around a refusal.

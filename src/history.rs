@@ -42,6 +42,7 @@ impl History {
             Action::Remove | Action::RemovePicked => "deleted",
             Action::Empty | Action::AdminEmpty | Action::Logs => "emptied",
             Action::Trash => "trashed",
+            Action::SetAside => "set aside",
             Action::Forget(_) => "forgot permissions",
             Action::Run { .. } => "cleaned by its tool",
         };
@@ -55,6 +56,13 @@ impl History {
             printable(&item.path.display().to_string())
         );
     }
+    /// Records a lifecycle event (such as an automatic set-aside expiry or a restore).
+    #[cfg(unix)]
+    pub fn record_event(&self, what: &str, bytes: u64, path: &Path, error: Option<&str>) {
+        let Some(Ok(mut file)) = self.file.as_ref().map(Mutex::lock) else { return };
+        let outcome = error.map_or_else(|| "ok".to_string(), |e| format!("failed: {}", printable(e)));
+        let _ = writeln!(file, "{}\t{what}\t{bytes}\t{}\t{outcome}\t{}", utc_now(), self.by, printable(&path.display().to_string()));
+    }
 }
 
 /// `2026-12-10T02:30:00Z`, without a date crate: days since 1970 to a civil date
@@ -63,7 +71,19 @@ fn utc_now() -> String {
     stamp(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
-fn stamp(secs: u64) -> String {
+pub fn stamp(secs: u64) -> String {
+    let (year, month, day, rest) = civil(secs);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// `2026-12-21`: date-only UTC string for human expiry notices.
+#[cfg(any(unix, test))]
+pub fn date_only(secs: u64) -> String {
+    let (year, month, day, _) = civil(secs);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn civil(secs: u64) -> (u64, u64, u64, u64) {
     let (days, rest) = (secs / 86_400, secs % 86_400);
     let z = days + 719_468;
     let era = z / 146_097;
@@ -74,7 +94,7 @@ fn stamp(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + u64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+    (year, month, day, rest)
 }
 
 #[cfg(test)]

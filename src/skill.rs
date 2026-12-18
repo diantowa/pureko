@@ -13,6 +13,11 @@ const SKILL: &str = include_str!("../skills/pureko/SKILL.md");
 /// agent is installed: pureko never creates an agent's own folder.
 const AGENTS: [(&str, &str); 3] = [("Claude Code", ".claude"), ("Codex", ".codex"), ("Shared agent skills", ".agents")];
 
+/// Names of AI agents whose home folders exist on this machine.
+pub fn detected_agents(home: &Path) -> Vec<&'static str> {
+    AGENTS.iter().filter(|(_, folder)| home.join(folder).is_dir()).map(|(name, _)| *name).collect()
+}
+
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Installed,

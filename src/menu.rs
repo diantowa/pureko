@@ -1,10 +1,13 @@
 //! The first screen: the ways in. The two scans start before it opens, so their sizes fill in
 //! while you read, and the screen you pick shows them at once.
 
+use crate::config::Config;
 use crate::logo;
 use crate::model::human;
+use crate::palette::{Outcome as PaletteOutcome, Palette};
 use crate::platform::{HAS_APPS, TEXT};
 use crate::scan::Stream;
+use crate::setup;
 use crate::ui::{Exit, TICK, header, spinner};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -13,6 +16,7 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,13 +82,41 @@ fn entries() -> Vec<Entry> {
 
 /// `cursor` survives between visits, so coming back lands where you left. `intro` plays the
 /// pleco first: only on the first visit.
-pub fn pick(dev: &mut Stream, junk: &mut Stream, free: Option<u64>, cursor: &mut usize, intro: bool) -> Result<Exit<Mode>> {
+pub fn pick(
+    dev: &mut Stream,
+    junk: &mut Stream,
+    free: Option<u64>,
+    cursor: &mut usize,
+    intro: bool,
+    home: &Path,
+    cfg: &mut Config,
+) -> Result<Exit<Mode>> {
     let entries = entries();
-    let mut terminal = ratatui::init();
-    let result = play_intro(&mut terminal, dev, junk, intro)
-        .and_then(|go_on| if go_on { event_loop(&mut terminal, &entries, dev, junk, free, cursor) } else { Ok(Exit::Quit) });
-    ratatui::restore();
-    result
+    let mut play = intro;
+    let mut flash: Option<String> = None;
+    loop {
+        let mut terminal = ratatui::init();
+        let result = play_intro(&mut terminal, dev, junk, play).and_then(|go_on| {
+            if go_on { event_loop(&mut terminal, &entries, dev, junk, free, cursor, home, cfg, &mut flash) } else { Ok(MenuOut::Quit) }
+        });
+        ratatui::restore();
+        play = false;
+        match result? {
+            MenuOut::Done(m) => return Ok(Exit::Done(m)),
+            MenuOut::Quit => return Ok(Exit::Quit),
+            MenuOut::RunSetup => {
+                let _ = setup::run(home, true);
+                *cfg = crate::config::load(home);
+                flash = Some("setup updated".to_string());
+            }
+        }
+    }
+}
+
+enum MenuOut {
+    Done(Mode),
+    Quit,
+    RunSetup,
 }
 
 /// Plays until it ends or a key is pressed; false when that key was ctrl-c.
@@ -111,6 +143,7 @@ fn play_intro(terminal: &mut DefaultTerminal, dev: &mut Stream, junk: &mut Strea
     Ok(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn event_loop(
     terminal: &mut DefaultTerminal,
     entries: &[Entry],
@@ -118,12 +151,21 @@ fn event_loop(
     junk: &mut Stream,
     free: Option<u64>,
     cursor: &mut usize,
-) -> Result<Exit<Mode>> {
+    home: &Path,
+    cfg: &mut Config,
+    flash: &mut Option<String>,
+) -> Result<MenuOut> {
     let mut tick = 0usize;
+    let mut palette: Option<Palette> = None;
     loop {
         dev.poll();
         junk.poll();
-        terminal.draw(|f| draw(f, entries, dev, junk, free, *cursor, tick))?;
+        terminal.draw(|f| {
+            draw(f, entries, dev, junk, free, *cursor, tick, flash.as_deref());
+            if let Some(p) = &palette {
+                p.draw(f, cfg);
+            }
+        })?;
         let wait = if dev.done() && junk.done() { Duration::from_secs(3600) } else { TICK };
         if !event::poll(wait)? {
             tick = tick.wrapping_add(1);
@@ -133,22 +175,35 @@ fn event_loop(
         if key.kind != KeyEventKind::Press {
             continue;
         }
+        if let Some(p) = &mut palette {
+            match p.handle(key.code, key.modifiers, home, cfg) {
+                PaletteOutcome::Stay => {}
+                PaletteOutcome::Close(msg) => {
+                    palette = None;
+                    *flash = msg;
+                }
+                PaletteOutcome::RunSetup => return Ok(MenuOut::RunSetup),
+            }
+            continue;
+        }
+        *flash = None;
         let last = entries.len().saturating_sub(1);
         match key.code {
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(Exit::Quit),
-            KeyCode::Char('q') | KeyCode::Esc => return Ok(Exit::Quit),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(MenuOut::Quit),
+            KeyCode::Char('q') | KeyCode::Esc => return Ok(MenuOut::Quit),
+            KeyCode::Char(':') => palette = Some(Palette::new()),
             KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => *cursor = (*cursor + 1).min(last),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
                 if let Some(e) = entries.get(*cursor) {
-                    return Ok(Exit::Done(e.mode));
+                    return Ok(MenuOut::Done(e.mode));
                 }
             }
             KeyCode::Char(c @ '1'..='9') => {
                 let n = c as usize - '1' as usize;
                 if let Some(e) = entries.get(n) {
                     *cursor = n;
-                    return Ok(Exit::Done(e.mode));
+                    return Ok(MenuOut::Done(e.mode));
                 }
             }
             _ => {}
@@ -168,7 +223,8 @@ fn found(stream: &Stream, spin: &'static str) -> Line<'static> {
     }
 }
 
-fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Option<u64>, cursor: usize, tick: usize) {
+#[allow(clippy::too_many_arguments)]
+fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Option<u64>, cursor: usize, tick: usize, flash: Option<&str>) {
     let [head, intro, body, info, foot] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(2),
@@ -211,6 +267,7 @@ fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Opt
         f.render_widget(Paragraph::new(e.about.as_str()).wrap(Wrap { trim: true }).block(block), info);
     }
 
+    let status = flash.map_or_else(Line::default, |msg| Line::from(format!(" {msg}")).yellow());
     let keys = Line::from(vec![
         " enter".bold(),
         " open · ".dark_gray(),
@@ -218,8 +275,10 @@ fn draw(f: &mut Frame, entries: &[Entry], dev: &Stream, junk: &Stream, free: Opt
         " move · ".dark_gray(),
         format!("1-{}", entries.len()).bold(),
         " jump · ".dark_gray(),
+        ":".bold(),
+        " settings · ".dark_gray(),
         "q".bold(),
         " quit".dark_gray(),
     ]);
-    f.render_widget(Paragraph::new(vec![Line::default(), keys]), foot);
+    f.render_widget(Paragraph::new(vec![status, keys]), foot);
 }

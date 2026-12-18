@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Config, onboarding and `:` settings palette: settings live in `~/.config/pureko/config.toml`
+  (`level` = `plain`/`technical`/`full`, `idle_days` = 7, `set_aside_days` = 3, `monitor`,
+  `agent`), editable via `pureko config`, `pureko setup` (also shown once on first interactive
+  launch), or pressing `:` in the TUI.
+- 3-day set-aside vault & `pureko restore` (macOS and Linux): deleting sign-in data of an
+  installed app or active tool with `pureko delete --risky` moves it into a private `0700` vault
+  inside pureko's data directory by instant `rename` instead of deleting it outright. Past-due
+  items expire automatically on the next `pureko` run (no daemon); `pureko restore` lists and
+  restores them (safely swapping aside any fresh folder the app created), and
+  `pureko restore --purge` frees the space immediately.
 - `pureko update` (macOS and Linux): checks GitHub Releases (`--check`, `--check --json`),
   downloads the release archive over HTTPS, verifies its sha256 checksum (plus signed build
   provenance via `gh attestation verify` when signed in), atomically replaces the installed binary

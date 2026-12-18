@@ -172,6 +172,14 @@ fn in_use<'a>(path: &Path, home: &Path, open: &'a [Who]) -> Option<&'a Who> {
     open.iter().find(|w| w.owns(&name) || vendor.as_deref().is_some_and(|v| w.owns(v)))
 }
 
+/// Why `path` cannot be touched right now because its owning app is open (used by `aside::restore`).
+#[cfg(unix)]
+pub fn path_in_use(path: &Path, home: &Path, procs: Option<&[String]>) -> Option<String> {
+    let open = running(procs);
+    let app = in_use(path, home, &open)?;
+    Some(format!("{} is open right now: quit it first", app.names.join(", ")))
+}
+
 pub fn all(who: &Who, home: &Path, procs: Option<&[String]>) -> Vec<Trace> {
     let mut traces: Vec<Trace> = who
         .apps
@@ -275,9 +283,13 @@ fn owned_in(dir: &Path, who: &Who) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The warning for something that belongs to an app. In ~/Library only where an app keeps
-/// what you made in it; caches, logs and settings come back or don't matter once it is gone.
+/// The warning for something that belongs to an app. Sign-in data (cookies, saved logins,
+/// IndexedDB) is always warned about, even inside `~/.cache`. In ~/Library, app data folders
+/// are warned about too; caches, logs and settings come back or don't matter once it is gone.
 fn danger(path: &Path, meta: &fs::Metadata, home: &Path) -> Option<&'static str> {
+    if crate::scan::login::is_or_has_sign_in(path) {
+        return Some("holds sign-in data (cookies, saved logins or site storage): you will be signed out");
+    }
     match path.strip_prefix(home.join("Library")) {
         Ok(rel) => rel
             .components()
@@ -286,6 +298,33 @@ fn danger(path: &Path, meta: &fs::Metadata, home: &Path) -> Option<&'static str>
             .filter(|first| matches!(*first, "Application Support" | "Containers" | "Group Containers"))
             .map(|_| "what you made or saved in the app (chats, projects, accounts) lives here"),
         Err(_) => risk(path, meta, home),
+    }
+}
+
+/// Whether `path` holds sign-in data that belongs to an app or tool still present on this machine
+/// (set aside for a few days instead of deleted outright). Leftovers of uninstalled apps in
+/// `~/Library` are deleted directly once the user agrees with `--risky`.
+fn should_set_aside(path: &Path, home: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = (path, home);
+        false
+    }
+    #[cfg(unix)]
+    {
+        if !crate::scan::login::is_or_has_sign_in(path) {
+            return false;
+        }
+        // On macOS, a folder inside ~/Library whose app is no longer installed is a leftover:
+        // deleting it directly matches user intent (no need to hold it for 3 days).
+        if crate::platform::HAS_APPS && path.starts_with(home.join("Library")) {
+            let installed: Vec<Who> = apps(home)
+                .into_par_iter()
+                .filter_map(|p| Some(Who { ids: vec![bundle_id(&p)?], names: vec![stem(&p)], apps: vec![p] }))
+                .collect();
+            return in_use(path, home, &installed).is_some();
+        }
+        true
     }
 }
 
@@ -470,7 +509,11 @@ pub fn plan(
         }
     }
     items.extend(kept.into_iter().map(|path| {
-        let mut item = Item::new(Category::Picked, tilde(&path, home), path, action.clone());
+        let item_action = match fate {
+            Fate::Delete if should_set_aside(&path, home) => Action::SetAside,
+            _ => action.clone(),
+        };
+        let mut item = Item::new(Category::Picked, tilde(&path, home), path, item_action);
         item.bytes = disk_usage(&item.path);
         item
     }));
@@ -565,5 +608,18 @@ mod tests {
         let guard = Guard::new(home.path(), None);
         let items = plan(&["tcc:com.example.long-gone".to_string()], Fate::Delete, false, &guard, home.path(), None).ok().unwrap();
         assert!(matches!(&items[0].action, Action::Forget(id) if id == "com.example.long-gone"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn sign_in_target_needs_risky_and_is_set_aside() {
+        let home = TempHome::new("plan-sign-in");
+        let guard = Guard::new(home.path(), None);
+        let cookies = home.file(".cache/agent-browser/Default/Cookies", 32);
+        let profile = cookies.parent().unwrap().parent().unwrap().display().to_string();
+        let refused = plan(std::slice::from_ref(&profile), Fate::Delete, false, &guard, home.path(), None).err().unwrap();
+        assert!(refused[0].contains("sign-in data") && refused[0].contains("--risky"));
+        let items = plan(&[profile], Fate::Delete, true, &guard, home.path(), None).ok().unwrap();
+        assert!(matches!(items[0].action, Action::SetAside));
     }
 }

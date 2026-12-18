@@ -306,6 +306,9 @@ Not cleaned on purpose:
 | `pureko delete <target>... [--yes] [--risky]` | delete for good |
 | `pureko skill [--remove]` | set up, or take away, the skill for your AI agents |
 | `pureko update [--check] [--version vX.Y.Z]` | check for or install a newer release (macOS and Linux) |
+| `pureko config [get <key> \| <key> <value>]` | view or change settings in `~/.config/pureko/config.toml` |
+| `pureko setup` | run the short guided setup (explanation level, AI agents, safety window) |
+| `pureko restore [TARGET \| --all \| --purge]` | list, restore or purge sign-in data pureko set aside (macOS and Linux) |
 
 | Option | Does |
 |---|---|
@@ -314,7 +317,7 @@ Not cleaned on purpose:
 | `-y`, `--yes` | no questions: clean what is selected by default |
 | `-o`, `--only <CAT,...>` | only these [categories](#what-it-cleans) |
 | `-r`, `--root <DIR>` | look for projects only here (repeatable; default: your home folder) |
-| `-m`, `--min-idle <DAYS>` | a project counts as idle after this many days (default 14) |
+| `-m`, `--min-idle <DAYS>` | a project counts as idle after this many days (default from config: 7) |
 | `-j`, `--jobs <N>` | clean N items at a time (default: CPU cores) |
 
 ```sh
@@ -424,6 +427,8 @@ Found a way around any of this? See [SECURITY.md](SECURITY.md).
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | The program (installer) | `~/.pureko/bin/pureko` | the same | `~\.pureko\bin\pureko.exe` |
+| Settings | `~/.config/pureko/config.toml` | the same (`$XDG_CONFIG_HOME`) | `%APPDATA%\pureko\config.toml` |
+| Set-aside sign-in vault | `~/Library/Application Support/pureko/aside/` | `~/.local/share/pureko/aside/` | not yet |
 | Record of what it removed | `~/Library/Application Support/pureko/history.log` | `~/.local/share/pureko/history.log` | `~\AppData\Local\pureko\history.log` |
 | Sizes from the last scans | `sizes.tsv` next to `history.log` | the same | the same |
 | Agent skill | `~/.claude/skills/pureko`, `~/.codex/skills/pureko`, `~/.agents/skills/pureko` | the same | the same, under `~\` |

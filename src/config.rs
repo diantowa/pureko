@@ -1,0 +1,358 @@
+//! User configuration in `~/.config/pureko/config.toml` (honouring `XDG_CONFIG_HOME` on macOS
+//! and Linux; `%APPDATA%\pureko\config.toml` on Windows).
+//!
+//! Flat TOML subset parsed and written without external crates so binary size and startup memory
+//! stay tiny, while staying 100% valid TOML if a real parser is ever introduced later.
+
+use crate::json;
+use crate::model::tilde;
+use anyhow::{Context, Result, bail, ensure};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// How pureko phrases explanations in the TUI, CLI and agent skill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    /// Consequence first, everyday words.
+    #[default]
+    Plain,
+    /// Paths, sizes and mechanics.
+    Technical,
+    /// Both plain consequences and technical paths/reasons.
+    Full,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Technical => "technical",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "plain" => Some(Self::Plain),
+            "technical" => Some(Self::Technical),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub level: Level,
+    pub idle_days: u64,
+    pub set_aside_days: u64,
+    pub monitor: bool,
+    pub agent: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { level: Level::Plain, idle_days: 7, set_aside_days: 3, monitor: false, agent: false }
+    }
+}
+
+/// Where `config.toml` lives on this system.
+pub fn path(home: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join("pureko").join("config.toml");
+        }
+        home.join(r"AppData\Roaming\pureko\config.toml")
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+            return xdg.join("pureko").join("config.toml");
+        }
+        home.join(".config").join("pureko").join("config.toml")
+    }
+}
+
+/// Loads `config.toml` if present; missing or unreadable files fall back to defaults.
+pub fn load(home: &Path) -> Config {
+    let file = path(home);
+    match fs::read_to_string(&file) {
+        Ok(text) => parse(&text),
+        Err(_) => Config::default(),
+    }
+}
+
+/// Whether the user already has a saved config file (used to decide first-run onboarding).
+pub fn exists(home: &Path) -> bool {
+    path(home).is_file()
+}
+
+/// Parses a flat TOML config string; unknown keys and invalid values fall back to defaults so a
+/// hand-edited file never stops pureko from running.
+pub fn parse(text: &str) -> Config {
+    let mut cfg = Config::default();
+    for raw_line in text.lines() {
+        let line = strip_comment(raw_line).trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else { continue };
+        let key = key.trim();
+        let val = unquote(val.trim());
+        match key {
+            "level" => {
+                if let Some(level) = Level::parse(val) {
+                    cfg.level = level;
+                }
+            }
+            "idle_days" => {
+                if let Ok(days) = val.parse::<u64>()
+                    && (1..=3650).contains(&days)
+                {
+                    cfg.idle_days = days;
+                }
+            }
+            "set_aside_days" => {
+                if let Ok(days) = val.parse::<u64>()
+                    && (1..=30).contains(&days)
+                {
+                    cfg.set_aside_days = days;
+                }
+            }
+            "monitor" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.monitor = b;
+                }
+            }
+            "agent" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.agent = b;
+                }
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+/// Serialises `cfg` as valid, human-editable TOML.
+pub fn render(cfg: &Config) -> String {
+    format!(
+        "# pureko configuration\n\
+         # Change values here, with `pureko config <key> <value>`, or press `:` in pureko.\n\n\
+         # Explanation style: \"plain\" (default), \"technical\", or \"full\"\n\
+         level = \"{}\"\n\n\
+         # Days without activity before a project's build files count as idle\n\
+         idle_days = {}\n\n\
+         # Days to keep set-aside sign-in data before removing it automatically (1-30)\n\
+         set_aside_days = {}\n\n\
+         # Scheduled disk monitor (managed via `pureko monitor`)\n\
+         monitor = {}\n\n\
+         # AI agent integration set up during `pureko setup`\n\
+         agent = {}\n",
+        cfg.level.as_str(),
+        cfg.idle_days,
+        cfg.set_aside_days,
+        cfg.monitor,
+        cfg.agent,
+    )
+}
+
+/// Atomically writes `cfg` to `config.toml` (write-aside + rename).
+pub fn save(home: &Path, cfg: &Config) -> Result<PathBuf> {
+    let file = path(home);
+    let dir = file.parent().context("config path has no parent directory")?;
+    fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
+    let aside = dir.join(format!(".config.toml.pureko.{}", std::process::id()));
+    let _ = fs::remove_file(&aside);
+    let write_res = (|| -> Result<()> {
+        let mut out = OpenOptions::new().write(true).create_new(true).open(&aside)?;
+        out.write_all(render(cfg).as_bytes())?;
+        out.sync_all()?;
+        fs::rename(&aside, &file)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&aside);
+    }
+    write_res.with_context(|| format!("can't write {}", file.display()))?;
+    Ok(file)
+}
+
+/// Reads one key as a plain string.
+pub fn get_key(cfg: &Config, key: &str) -> Result<String> {
+    match key {
+        "level" => Ok(cfg.level.as_str().to_string()),
+        "idle_days" => Ok(cfg.idle_days.to_string()),
+        "set_aside_days" => Ok(cfg.set_aside_days.to_string()),
+        "monitor" => Ok(cfg.monitor.to_string()),
+        "agent" => Ok(cfg.agent.to_string()),
+        _ => bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, monitor, agent)"),
+    }
+}
+
+/// Validates and updates one key on `cfg`.
+pub fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
+    match key {
+        "level" => {
+            cfg.level = Level::parse(value).with_context(|| format!("invalid level `{value}` (use: plain, technical, full)"))?;
+        }
+        "idle_days" => {
+            let days: u64 = value.trim().parse().with_context(|| format!("invalid idle_days `{value}` (expected 1-3650)"))?;
+            ensure!((1..=3650).contains(&days), "idle_days must be between 1 and 3650");
+            cfg.idle_days = days;
+        }
+        "set_aside_days" => {
+            let days: u64 = value.trim().parse().with_context(|| format!("invalid set_aside_days `{value}` (expected 1-30)"))?;
+            ensure!((1..=30).contains(&days), "set_aside_days must be between 1 and 30");
+            cfg.set_aside_days = days;
+        }
+        "monitor" => {
+            cfg.monitor = parse_bool(value).with_context(|| format!("invalid monitor `{value}` (use: true, false)"))?;
+        }
+        "agent" => {
+            cfg.agent = parse_bool(value).with_context(|| format!("invalid agent `{value}` (use: true, false)"))?;
+        }
+        _ => bail!("unknown config key `{key}` (keys: level, idle_days, set_aside_days, monitor, agent)"),
+    }
+    Ok(())
+}
+
+/// Runs `pureko config [get <key> | set <key> <val> | <key> <val>]`.
+pub fn run_cli(home: &Path, args: &[String], as_json: bool) -> Result<()> {
+    let mut cfg = load(home);
+    match args {
+        [] => {
+            let file = path(home);
+            if as_json {
+                println!(
+                    "{{\"path\":{},\"exists\":{},\"level\":{},\"idle_days\":{},\"set_aside_days\":{},\"monitor\":{},\"agent\":{}}}",
+                    json::string(&file.display().to_string()),
+                    file.is_file(),
+                    json::string(cfg.level.as_str()),
+                    cfg.idle_days,
+                    cfg.set_aside_days,
+                    cfg.monitor,
+                    cfg.agent,
+                );
+            } else {
+                println!("Config: {}{}", tilde(&file, home), if file.is_file() { "" } else { " (defaults, not saved yet)" });
+                println!("  level          = {}", cfg.level.as_str());
+                println!("  idle_days      = {}", cfg.idle_days);
+                println!("  set_aside_days = {}", cfg.set_aside_days);
+                println!("  monitor        = {}", cfg.monitor);
+                println!("  agent          = {}", cfg.agent);
+            }
+            Ok(())
+        }
+        [verb, key] if verb == "get" => {
+            let val = get_key(&cfg, key)?;
+            if as_json {
+                println!("{{\"key\":{},\"value\":{}}}", json::string(key), json::string(&val));
+            } else {
+                println!("{val}");
+            }
+            Ok(())
+        }
+        [key] => {
+            let val = get_key(&cfg, key)?;
+            if as_json {
+                println!("{{\"key\":{},\"value\":{}}}", json::string(key), json::string(&val));
+            } else {
+                println!("{val}");
+            }
+            Ok(())
+        }
+        [verb, key, value] if verb == "set" => {
+            set_key(&mut cfg, key, value)?;
+            let file = save(home, &cfg)?;
+            println!("{key} = {} (saved to {})", get_key(&cfg, key)?, tilde(&file, home));
+            Ok(())
+        }
+        [key, value] => {
+            set_key(&mut cfg, key, value)?;
+            let file = save(home, &cfg)?;
+            println!("{key} = {} (saved to {})", get_key(&cfg, key)?, tilde(&file, home));
+            Ok(())
+        }
+        _ => bail!("usage: pureko config [get <key> | <key> <value>]"),
+    }
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn unquote(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .or_else(|| s.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
+        .unwrap_or(s)
+}
+
+fn parse_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Some(true),
+        "false" | "off" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempHome;
+
+    #[test]
+    fn round_trips_valid_toml_and_ignores_comments() {
+        let input = r#"
+# user settings
+level = "technical" # inline comment
+idle_days = 14
+set_aside_days = 5
+monitor = true
+agent = true
+future_key = "ignored"
+"#;
+        let cfg = parse(input);
+        assert_eq!(cfg, Config { level: Level::Technical, idle_days: 14, set_aside_days: 5, monitor: true, agent: true });
+        assert_eq!(parse(&render(&cfg)), cfg);
+    }
+
+    #[test]
+    fn invalid_values_keep_defaults_and_set_key_rejects_them() {
+        let cfg = parse("level = \"bogus\"\nidle_days = 0\nset_aside_days = 999\n");
+        assert_eq!(cfg, Config::default());
+
+        let mut c = Config::default();
+        assert!(set_key(&mut c, "level", "full").is_ok());
+        assert_eq!(c.level, Level::Full);
+        assert!(set_key(&mut c, "level", "bogus").is_err());
+        assert!(set_key(&mut c, "set_aside_days", "0").is_err());
+        assert!(set_key(&mut c, "set_aside_days", "31").is_err());
+        assert!(set_key(&mut c, "nope", "1").is_err());
+    }
+
+    #[test]
+    fn saves_and_loads_inside_temp_home() {
+        let home = TempHome::new("config-io");
+        // Write directly via path inside TempHome (ignoring any XDG_CONFIG_HOME in test env).
+        let file = home.path().join(".config/pureko/config.toml");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let cfg = Config { level: Level::Full, idle_days: 10, set_aside_days: 2, monitor: false, agent: true };
+        fs::write(&file, render(&cfg)).unwrap();
+        assert_eq!(parse(&fs::read_to_string(&file).unwrap()), cfg);
+    }
+}

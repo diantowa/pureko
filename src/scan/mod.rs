@@ -6,7 +6,7 @@ mod cache;
 mod dev;
 mod installers;
 mod leftovers;
-mod login;
+pub mod login;
 mod tools;
 
 pub use tools::agent_log_dirs;

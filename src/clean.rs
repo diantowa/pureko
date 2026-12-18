@@ -1,5 +1,6 @@
 //! Carry out the chosen actions, several at once. Every path goes through the guard first.
 
+use crate::aside;
 use crate::guard::Guard;
 use crate::history::History;
 use crate::model::{Action, Item};
@@ -23,7 +24,15 @@ pub enum Progress<'a> {
 /// Returns how many failed (each failure is reported through `progress`).
 /// Runs up to `jobs` items at a time, biggest first, then the root-owned ones one by one at
 /// the end: sudo asks for a password on the terminal and parallel prompts would garble it.
-pub fn run(items: &[Item], guard: &Guard, history: &History, jobs: usize, progress: impl Fn(Progress<'_>) + Sync) -> usize {
+pub fn run(
+    items: &[Item],
+    guard: &Guard,
+    history: &History,
+    home: &Path,
+    set_aside_days: u64,
+    jobs: usize,
+    progress: impl Fn(Progress<'_>) + Sync,
+) -> usize {
     let (admin, user): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| matches!(i.action, Action::AdminEmpty));
     let mut user = user;
     // Longest first: the big `node_modules` should not be the one left running alone at the end.
@@ -31,7 +40,7 @@ pub fn run(items: &[Item], guard: &Guard, history: &History, jobs: usize, progre
 
     let one = |item: &&Item| {
         progress(Progress::Start(item));
-        let result = apply(item, guard).map_err(|e| format!("{e:#}"));
+        let result = apply(item, guard, home, set_aside_days).map_err(|e| format!("{e:#}"));
         history.record(item, result.as_ref().err().map(String::as_str));
         progress(Progress::Done(item, result.as_ref().err().map(String::as_str)));
         usize::from(result.is_err())
@@ -44,7 +53,7 @@ pub fn run(items: &[Item], guard: &Guard, history: &History, jobs: usize, progre
     failures + admin.iter().map(one).sum::<usize>()
 }
 
-fn apply(item: &Item, guard: &Guard) -> Result<()> {
+fn apply(item: &Item, guard: &Guard, home: &Path, set_aside_days: u64) -> Result<()> {
     match &item.action {
         Action::Remove => {
             guard.check(&item.path)?;
@@ -73,6 +82,11 @@ fn apply(item: &Item, guard: &Guard) -> Result<()> {
             guard.check_pick(&item.path)?;
             platform::stop_login_item(&item.path);
             remove(&item.path)
+        }
+        Action::SetAside => {
+            guard.check_pick(&item.path)?;
+            platform::stop_login_item(&item.path);
+            aside::set_aside(home, &item.path, &item.label, item.bytes, set_aside_days).map(|_| ())
         }
         Action::Forget(bundle_id) => platform::forget_permissions(bundle_id),
         Action::AdminEmpty => {

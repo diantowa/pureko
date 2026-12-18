@@ -1,6 +1,8 @@
 //! pureko (プレコ, the pleco / ikan sapu-sapu): eats the junk off a dev machine's disk.
 
+mod aside;
 mod clean;
+mod config;
 mod diy;
 mod growth;
 mod guard;
@@ -9,8 +11,10 @@ mod json;
 mod logo;
 mod menu;
 mod model;
+mod palette;
 mod platform;
 mod scan;
+mod setup;
 mod size;
 mod skill;
 #[cfg(test)]
@@ -68,12 +72,12 @@ struct Cli {
     #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=64), global = true)]
     jobs: Option<u16>,
 
-    /// Treat a project as left alone after this many idle days.
-    #[arg(short, long, default_value_t = 14, value_name = "DAYS", global = true)]
-    min_idle: u64,
+    /// Treat a project as left alone after this many idle days (default from config: 7).
+    #[arg(short, long, value_name = "DAYS", global = true)]
+    min_idle: Option<u64>,
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, Subcommand)]
 enum Cmd {
     /// Old build files from projects you left alone.
     Dev,
@@ -134,6 +138,24 @@ enum Cmd {
         #[arg(long, value_name = "VERSION")]
         version: Option<String>,
     },
+    /// View or change settings in ~/.config/pureko/config.toml.
+    Config {
+        /// `[get <key>]` or `<key> <value>` (omit to show all settings).
+        args: Vec<String>,
+    },
+    /// Run the short guided setup (explanation level, AI agents, safety window).
+    Setup,
+    /// List, restore or purge sign-in data that pureko set aside (macOS and Linux).
+    Restore {
+        /// Item number, id, or original path from `pureko restore` (omit to list).
+        target: Option<String>,
+        /// Restore every set-aside item.
+        #[arg(long, conflicts_with = "target")]
+        all: bool,
+        /// Delete set-aside items for good right now to free their disk space.
+        #[arg(long, conflicts_with = "all")]
+        purge: bool,
+    },
 }
 
 const DEV: [Category; 1] = [Category::Dev];
@@ -177,29 +199,57 @@ struct Env {
     user_dir: Option<PathBuf>,
     ctx: Arc<scan::Ctx>,
     interactive: bool,
+    cfg: config::Config,
 }
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    if cli.json && !matches!(cli.cmd, None | Some(Cmd::Dev | Cmd::Junk | Cmd::Trace { .. } | Cmd::Update { check: true, .. })) {
-        anyhow::bail!("--json is only for previews (pureko, dev, junk), trace, and `update --check`");
+    if cli.json
+        && !matches!(
+            cli.cmd,
+            None | Some(
+                Cmd::Dev
+                    | Cmd::Junk
+                    | Cmd::Trace { .. }
+                    | Cmd::Update { check: true, .. }
+                    | Cmd::Config { .. }
+                    | Cmd::Restore { target: None, all: false, purge: false }
+            )
+        )
+    {
+        anyhow::bail!("--json is only for previews (pureko, dev, junk), trace, config, `restore` list, and `update --check`");
     }
     let home = platform::home()?;
-    if let Some(Cmd::Skill { remove }) = &cli.cmd {
-        return skill::run(&home, *remove);
+    // Expire any past-due set-aside items opportunistically (no daemon; 1 stat when empty).
+    aside::purge_expired(&home);
+
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    match &cli.cmd {
+        Some(Cmd::Skill { remove }) => return skill::run(&home, *remove),
+        Some(Cmd::Update { check, version }) => return update::run(&home, *check, version.as_deref(), cli.json),
+        Some(Cmd::Config { args }) => return config::run_cli(&home, args, cli.json),
+        Some(Cmd::Setup) => return setup::run(&home, interactive),
+        Some(Cmd::Restore { target, all, purge }) => {
+            let procs = if target.is_some() || *all { platform::processes() } else { None };
+            return aside::run_cli(&home, target.as_deref(), *all, *purge, cli.dry_run, cli.yes, cli.json, interactive, procs.as_deref());
+        }
+        _ => {}
     }
-    if let Some(Cmd::Update { check, version }) = &cli.cmd {
-        return update::run(&home, *check, version.as_deref(), cli.json);
+
+    let mut cfg = config::load(&home);
+    let screens = interactive && !cli.yes && !cli.dry_run && !cli.json;
+    if screens && matches!(cli.cmd, None | Some(Cmd::Dev | Cmd::Junk | Cmd::Uninstall | Cmd::Diy { .. })) {
+        setup::maybe_first_run(&home, &mut cfg)?;
     }
+
     let roots = if cli.roots.is_empty() { vec![home.clone()] } else { cli.roots.clone() };
     let user_dir = platform::user_dir();
+    let min_idle = cli.min_idle.unwrap_or(cfg.idle_days);
     let ctx =
-        Arc::new(scan::Ctx::new(home.clone(), roots, Duration::from_secs(cli.min_idle * 86_400), user_dir.clone(), platform::processes()));
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let env = Env { cli, home, user_dir, ctx, interactive };
-    let screens = env.interactive && !env.cli.yes && !env.cli.dry_run && !env.cli.json;
+        Arc::new(scan::Ctx::new(home.clone(), roots, Duration::from_secs(min_idle * 86_400), user_dir.clone(), platform::processes()));
+    let mut env = Env { cli, home, user_dir, ctx, interactive, cfg };
 
-    let flow = match &env.cli.cmd {
+    let flow = match env.cli.cmd.clone() {
         Some(Cmd::Dev) => env.clean(&env.categories(&DEV), None, false)?,
         Some(Cmd::Junk) => env.clean(&env.categories(&JUNK), None, false)?,
         Some(Cmd::Uninstall) => {
@@ -215,27 +265,27 @@ fn run() -> Result<()> {
         }
         Some(Cmd::Trace { query }) => {
             no_apps_yet("trace")?;
-            let who = trace::resolve(query, &env.home)?;
+            let who = trace::resolve(&query, &env.home)?;
             let traces = trace::all(&who, &env.home, env.ctx.procs.as_deref());
             if env.cli.json {
-                trace::print_json(query, &who, &traces)
+                trace::print_json(&query, &who, &traces)
             } else {
-                trace::print(query, &who, &traces, &env.home)
+                trace::print(&query, &who, &traces, &env.home)
             }
             return Ok(());
         }
-        Some(Cmd::Trash { targets, risky }) => return env.remove(targets, ui::Fate::Trash, *risky),
-        Some(Cmd::Delete { targets, risky }) => return env.remove(targets, ui::Fate::Delete, *risky),
+        Some(Cmd::Trash { targets, risky }) => return env.remove(&targets, ui::Fate::Trash, risky),
+        Some(Cmd::Delete { targets, risky }) => return env.remove(&targets, ui::Fate::Delete, risky),
         Some(Cmd::Watch { every, stop_after }) => {
             let opts = watch::Options {
-                every: Duration::from_secs(*every),
+                every: Duration::from_secs(every),
                 stop_after: stop_after.map(Duration::from_secs),
                 ask: env.interactive && !env.cli.dry_run,
                 interactive: env.interactive,
             };
             return watch::run(&env.home, &env.guard(), &opts);
         }
-        Some(Cmd::Skill { .. } | Cmd::Update { .. }) => return Ok(()),
+        Some(Cmd::Skill { .. } | Cmd::Update { .. } | Cmd::Config { .. } | Cmd::Setup | Cmd::Restore { .. }) => return Ok(()),
         None if screens && env.cli.only.is_empty() => return env.menu(),
         None => env.clean(&env.categories(&Category::ALL), None, false)?,
     };
@@ -271,14 +321,15 @@ impl Env {
     }
 
     /// The first screen. Both scans start right away, so their sizes are there when you look.
-    fn menu(&self) -> Result<()> {
+    fn menu(&mut self) -> Result<()> {
         let mut dev = Stream::start(Arc::clone(&self.ctx), &DEV);
         let junk_categories = on_this_system(&JUNK);
         let mut junk = Stream::start(Arc::clone(&self.ctx), &junk_categories);
         let mut cursor = 0;
         let mut intro = true;
         loop {
-            let mode = match menu::pick(&mut dev, &mut junk, self.free(), &mut cursor, std::mem::take(&mut intro))? {
+            let free = self.free();
+            let mode = match menu::pick(&mut dev, &mut junk, free, &mut cursor, std::mem::take(&mut intro), &self.home, &mut self.cfg)? {
                 Exit::Done(mode) => mode,
                 Exit::Back | Exit::Quit => break,
             };
@@ -286,7 +337,7 @@ impl Env {
                 Mode::Dev => self.clean(&DEV, Some(&mut dev), true)?,
                 Mode::Junk => self.clean(&junk_categories, Some(&mut junk), true)?,
                 Mode::Uninstall => self.uninstall(true)?,
-                Mode::Diy => self.diy(&self.home, true)?,
+                Mode::Diy => self.diy(&self.home.clone(), true)?,
             };
             match flow {
                 Flow::Back => {}
@@ -303,7 +354,7 @@ impl Env {
     }
 
     /// The scan-and-clean screen; without a terminal (or with -y / -n), a printed preview.
-    fn clean(&self, categories: &[Category], stream: Option<&mut Stream>, back: bool) -> Result<Flow> {
+    fn clean(&mut self, categories: &[Category], stream: Option<&mut Stream>, back: bool) -> Result<Flow> {
         let mut own;
         let stream = match stream {
             Some(s) => s,
@@ -313,7 +364,8 @@ impl Env {
             }
         };
         if self.interactive && !self.cli.yes && !self.cli.dry_run && !self.cli.json {
-            return match ui::choose(stream, categories, self.free(), self.home.clone(), back)? {
+            let free = self.free();
+            return match ui::choose(stream, categories, free, self.home.clone(), back, &mut self.cfg)? {
                 Exit::Done(choice) => {
                     // Compared before cleaning: after it, what went is measured as empty.
                     let grown = growth::check(&self.home, stream.sizes());
@@ -392,14 +444,17 @@ impl Env {
                 anyhow::bail!("nothing deleted: {} of {} targets refused", refused.len(), targets.len());
             }
         };
+        let all_aside = !items.is_empty() && items.iter().all(|i| matches!(i.action, Action::SetAside));
         let verb = match fate {
             ui::Fate::Trash => format!("Move to the {}", platform::TEXT.trash),
+            ui::Fate::Delete if all_aside => format!("Set aside for {} days", self.cfg.set_aside_days),
             ui::Fate::Delete => "Delete for good".to_string(),
         };
         let bytes: u64 = items.iter().map(|i| i.bytes).sum();
         println!("{verb}: {} {}, {}", items.len(), ui::plural(items.len(), "item"), human(bytes));
         for item in &items {
-            println!("  {:>10}  {}", if matches!(item.action, Action::Forget(_)) { "–".to_string() } else { item.size() }, item.label);
+            let tag = if matches!(item.action, Action::SetAside) && !all_aside { "  (set aside)" } else { "" };
+            println!("  {:>10}  {}{tag}", if matches!(item.action, Action::Forget(_)) { "–".to_string() } else { item.size() }, item.label);
         }
         if self.cli.dry_run {
             return Ok(());
@@ -434,7 +489,7 @@ impl Env {
         let jobs = self.cli.jobs.map_or_else(|| std::thread::available_parallelism().map_or(4, usize::from), usize::from);
         let state = Mutex::new(Live { done: 0, running: Vec::new(), asked_sudo: false, freed: Vec::new() });
         let history = history::History::open(&self.home, self.interactive);
-        let failures = clean::run(&chosen, &guard, &history, jobs, |p| {
+        let failures = clean::run(&chosen, &guard, &history, &self.home, self.cfg.set_aside_days, jobs, |p| {
             let Ok(mut s) = state.lock() else { return };
             match p {
                 clean::Progress::Start(item) => {
@@ -467,11 +522,17 @@ impl Env {
         }
 
         let done = count - failures;
+        let aside_items: Vec<&Item> = chosen.iter().filter(|i| matches!(i.action, Action::SetAside)).collect();
         if chosen.iter().all(|i| matches!(i.action, Action::Trash)) {
             let bytes: u64 = chosen.iter().map(|i| i.bytes).sum();
             let (trash, files) = (platform::TEXT.trash, platform::TEXT.files);
             println!("Moved {done}/{count} items ({}) to the {trash}.", human(bytes));
             println!("They still take space until you empty the {trash}: `pureko junk` does it, or put them back from {files}.");
+        } else if !aside_items.is_empty() && aside_items.len() == chosen.len() {
+            let bytes: u64 = aside_items.iter().map(|i| i.bytes).sum();
+            let expiry = expiry_label(self.cfg.set_aside_days);
+            println!("Set aside {done}/{count} items ({}), auto-removed {expiry}.", human(bytes));
+            println!("Space frees when they expire: run `pureko restore` to put them back, or `pureko restore --purge` to free now.");
         } else {
             match (before, self.free()) {
                 (Some(b), Some(a)) => {
@@ -485,6 +546,15 @@ impl Env {
                 let bytes: u64 = trashed.iter().map(|i| i.bytes).sum();
                 let trash = platform::TEXT.trash;
                 println!("{} of them ({}) went to the {trash}: that space comes back when you empty it.", trashed.len(), human(bytes));
+            }
+            if !aside_items.is_empty() {
+                let bytes: u64 = aside_items.iter().map(|i| i.bytes).sum();
+                let expiry = expiry_label(self.cfg.set_aside_days);
+                println!(
+                    "{} of them ({}) were set aside (auto-removed {expiry}): `pureko restore` puts them back.",
+                    aside_items.len(),
+                    human(bytes)
+                );
             }
         }
         print_waiting(waiting);
@@ -549,6 +619,20 @@ fn print_waiting(waiting: &[Item]) {
         println!("  {:>10}  {reason}", human(*bytes));
     }
     println!("Then run pureko again.");
+}
+
+/// Human expiry notice (`on 2026-12-21` on Unix, or `in N days`).
+fn expiry_label(days: u64) -> String {
+    #[cfg(unix)]
+    {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let at = now.saturating_add(days.max(1).saturating_mul(86_400));
+        format!("on {}", history::date_only(at))
+    }
+    #[cfg(windows)]
+    {
+        format!("in {days} days")
+    }
 }
 
 /// Erases the progress line (on a terminal; elsewhere there is none).

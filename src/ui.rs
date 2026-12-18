@@ -2,8 +2,11 @@
 //! It opens before the scan is done and fills in as items are found.
 //! The fast path is `enter` then `y`; `enter` during the scan confirms as soon as it ends.
 
+use crate::config::{Config, Level};
 use crate::model::{Category, Item, human, tilde};
+use crate::palette::{Outcome as PaletteOutcome, Palette};
 use crate::scan::{Found, Stream};
+use crate::setup;
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
@@ -159,11 +162,12 @@ struct App {
     /// `enter` was pressed mid-scan: confirm once the scan ends.
     armed: bool,
     free: Option<u64>,
-    flash: Option<&'static str>,
+    flash: Option<String>,
     /// How long the whole scan took, once it has.
     took: Option<Duration>,
     tick: usize,
     help: bool,
+    palette: Option<Palette>,
     home: PathBuf,
     /// `q` goes back to the menu rather than quitting.
     back: bool,
@@ -174,6 +178,7 @@ enum Out {
     Clean,
     Back,
     Quit,
+    RunSetup,
 }
 
 impl App {
@@ -210,7 +215,7 @@ impl App {
 
     fn ask(&mut self) {
         if self.selection().0 == 0 {
-            self.flash = Some("nothing selected");
+            self.flash = Some("nothing selected".to_string());
         } else {
             self.confirming = true;
         }
@@ -248,7 +253,7 @@ impl App {
             Some(RowRef::Item(g, n)) => {
                 let Some(group) = self.groups.get_mut(g) else { return };
                 if group.items.get(n).is_some_and(|i| i.blocked.is_some()) {
-                    self.flash = Some("that one is blocked, see the reason on the right");
+                    self.flash = Some("that one is blocked, see the reason on the right".to_string());
                 } else if let Some(p) = group.picked.get_mut(n) {
                     *p = !*p;
                 }
@@ -276,7 +281,21 @@ impl App {
         self.cursor = self.cursor.saturating_add_signed(delta).min(last);
     }
 
-    fn handle(&mut self, code: KeyCode, mods: KeyModifiers) -> Option<Out> {
+    fn handle(&mut self, code: KeyCode, mods: KeyModifiers, cfg: &mut Config) -> Option<Out> {
+        if let Some(p) = &mut self.palette {
+            match p.handle(code, mods, &self.home, cfg) {
+                PaletteOutcome::Stay => {}
+                PaletteOutcome::Close(msg) => {
+                    self.palette = None;
+                    self.flash = msg;
+                }
+                PaletteOutcome::RunSetup => {
+                    self.palette = None;
+                    return Some(Out::RunSetup);
+                }
+            }
+            return None;
+        }
         if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
             return Some(Out::Quit);
         }
@@ -293,6 +312,7 @@ impl App {
         match code {
             KeyCode::Char('q') | KeyCode::Esc => return Some(Out::Back),
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char(':') => self.palette = Some(Palette::new()),
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
             KeyCode::Home | KeyCode::Char('g') => self.cursor = 0,
@@ -306,7 +326,7 @@ impl App {
             }
             KeyCode::Enter if self.scanning() => {
                 self.armed = true;
-                self.flash = Some("finishing the scan first…");
+                self.flash = Some("finishing the scan first…".to_string());
             }
             KeyCode::Enter => self.ask(),
             _ => {}
@@ -323,7 +343,14 @@ pub struct Choice {
 
 /// Shows the scan as it streams in. `back`: opened from the menu, so `q` returns there and
 /// whatever was found is handed back to `stream` for next time.
-pub fn choose(stream: &mut Stream, categories: &[Category], free: Option<u64>, home: PathBuf, back: bool) -> Result<Exit<Choice>> {
+pub fn choose(
+    stream: &mut Stream,
+    categories: &[Category],
+    free: Option<u64>,
+    home: PathBuf,
+    back: bool,
+    cfg: &mut Config,
+) -> Result<Exit<Choice>> {
     let mut order = categories.to_vec();
     order.sort();
     order.dedup();
@@ -331,14 +358,36 @@ pub fn choose(stream: &mut Stream, categories: &[Category], free: Option<u64>, h
     let open = order.len() == 1;
     let groups =
         order.into_iter().map(|category| Group { category, items: Vec::new(), picked: Vec::new(), open, scanning: true }).collect();
-    let mut app =
-        App { groups, cursor: 0, confirming: false, armed: false, free, flash: None, took: None, tick: 0, help: false, home, back };
+    let mut app = App {
+        groups,
+        cursor: 0,
+        confirming: false,
+        armed: false,
+        free,
+        flash: None,
+        took: None,
+        tick: 0,
+        help: false,
+        palette: None,
+        home,
+        back,
+    };
 
-    let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, &mut app, stream);
-    ratatui::restore();
+    let outcome = loop {
+        let mut terminal = ratatui::init();
+        let result = event_loop(&mut terminal, &mut app, stream, cfg);
+        ratatui::restore();
+        match result? {
+            Out::RunSetup => {
+                let _ = setup::run(&app.home, true);
+                *cfg = crate::config::load(&app.home);
+                app.flash = Some("setup updated".to_string());
+            }
+            other => break other,
+        }
+    };
 
-    match result? {
+    match outcome {
         Out::Clean => {}
         out => {
             let mut found = Vec::new();
@@ -365,12 +414,12 @@ pub fn choose(stream: &mut Stream, categories: &[Category], free: Option<u64>, h
     Ok(Exit::Done(choice))
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, stream: &mut Stream) -> Result<Out> {
+fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, stream: &mut Stream, cfg: &mut Config) -> Result<Out> {
     loop {
         while let Some(found) = stream.next() {
             app.receive(found, stream.took);
         }
-        terminal.draw(|f| draw(f, app))?;
+        terminal.draw(|f| draw(f, app, cfg))?;
         // Wake up for keys, and every tick while the spinner turns.
         let wait = if app.scanning() { TICK } else { Duration::from_secs(3600) };
         if !event::poll(wait)? {
@@ -379,14 +428,14 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, stream: &mut Stream
         }
         if let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
-            && let Some(out) = app.handle(key.code, key.modifiers)
+            && let Some(out) = app.handle(key.code, key.modifiers, cfg)
         {
             return Ok(out);
         }
     }
 }
 
-fn draw(f: &mut Frame, app: &App) {
+fn draw(f: &mut Frame, app: &App, cfg: &Config) {
     let [head, body, info, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(6), Constraint::Length(3)]).areas(f.area());
 
@@ -416,7 +465,7 @@ fn draw(f: &mut Frame, app: &App) {
     let mut state = TableState::default().with_selected(Some(app.cursor));
     f.render_stateful_widget(table, body, &mut state);
 
-    draw_info(f, app, info);
+    draw_info(f, app, cfg.level, info);
 
     let (count, bytes, approx, unknown) = app.selection();
     let frees = match (bytes, unknown) {
@@ -431,8 +480,8 @@ fn draw(f: &mut Frame, app: &App) {
             format!(" Delete {count} {}? This {frees}. ", plural(count, "item")).bold().white().on_red(),
             "  y = yes · any other key = back".dark_gray(),
         ])
-    } else if let Some(msg) = app.flash {
-        Line::from(format!(" {msg}").yellow())
+    } else if let Some(msg) = &app.flash {
+        Line::from(format!(" {msg}")).yellow()
     } else if count == 0 {
         Line::from(" Nothing selected. Move to a line and press space to select it.".yellow())
     } else {
@@ -451,6 +500,8 @@ fn draw(f: &mut Frame, app: &App) {
         " select · ".dark_gray(),
         "→".bold(),
         " show items · ".dark_gray(),
+        ":".bold(),
+        " settings · ".dark_gray(),
         "?".bold(),
         " help · ".dark_gray(),
         "q".bold(),
@@ -461,10 +512,13 @@ fn draw(f: &mut Frame, app: &App) {
     if app.help {
         draw_help(f, app.back);
     }
+    if let Some(p) = &app.palette {
+        p.draw(f, cfg);
+    }
 }
 
-/// Explains the highlighted line in plain words.
-fn draw_info(f: &mut Frame, app: &App, area: Rect) {
+/// Explains the highlighted line according to the configured explanation level.
+fn draw_info(f: &mut Frame, app: &App, level: Level, area: Rect) {
     let block = Block::new().borders(Borders::TOP).border_style(Style::new().dark_gray());
     let (title, lines): (String, Vec<Line>) = match app.current() {
         Some(RowRef::Group(g)) => {
@@ -481,16 +535,47 @@ fn draw_info(f: &mut Frame, app: &App, area: Rect) {
         }
         Some(RowRef::Item(g, n)) => {
             let Some(item) = app.groups.get(g).and_then(|g| g.items.get(n)) else { return };
-            let mut lines = vec![Line::from(vec!["Where: ".dark_gray(), tilde(&item.path, &app.home).into()])];
-            match &item.blocked {
-                Some(reason) => lines.push(Line::from(format!("Can't be cleaned right now: {reason}.")).yellow()),
-                None if !item.detail.is_empty() => lines.push(Line::from(vec!["Note:  ".dark_gray(), item.detail.clone().into()])),
-                None => {}
+            let mut lines = Vec::new();
+            match level {
+                Level::Plain => {
+                    lines.push(Line::from(item.explain.what.as_ref().to_string()));
+                    if let Some(loses) = item.loses() {
+                        lines.push(Line::from(format!("Note: {loses}.")).yellow());
+                    } else {
+                        lines.push(Line::from(item.explain.comes_back.as_ref().to_string()).dark_gray());
+                    }
+                    if let Some(reason) = &item.blocked {
+                        lines.push(Line::from(format!("Waiting: {reason}.")).yellow());
+                    }
+                }
+                Level::Technical => {
+                    lines.push(Line::from(vec!["Where: ".dark_gray(), tilde(&item.path, &app.home).into()]));
+                    match &item.blocked {
+                        Some(reason) => lines.push(Line::from(format!("Can't be cleaned right now: {reason}.")).yellow()),
+                        None if !item.detail.is_empty() => lines.push(Line::from(vec!["Note:  ".dark_gray(), item.detail.clone().into()])),
+                        None => {}
+                    }
+                    if item.approx {
+                        lines.push(Line::from("≤ means \"at most\": part of this space is shared with other files.").dark_gray());
+                    }
+                    lines.push(
+                        Line::from(format!("Action: {} · tier {} ({})", item.action.slug(), item.risk.tier(), item.risk.slug()))
+                            .dark_gray(),
+                    );
+                }
+                Level::Full => {
+                    lines.push(Line::from(format!("{} — {}", item.explain.what, item.explain.why)));
+                    lines.push(Line::from(vec!["Where: ".dark_gray(), tilde(&item.path, &app.home).into()]));
+                    if let Some(loses) = item.loses() {
+                        lines.push(Line::from(format!("Costs: {loses}. {}", item.explain.comes_back)).yellow());
+                    } else {
+                        lines.push(Line::from(item.explain.comes_back.as_ref().to_string()).dark_gray());
+                    }
+                    if let Some(reason) = &item.blocked {
+                        lines.push(Line::from(format!("Waiting: {reason}.")).yellow());
+                    }
+                }
             }
-            if item.approx {
-                lines.push(Line::from("≤ means \"at most\": part of this space is shared with other files.").dark_gray());
-            }
-            lines.push(Line::from(item.category.hint().to_string()).dark_gray());
             (format!(" {} ", item.label), lines)
         }
         None => (String::new(), Vec::new()),
@@ -519,6 +604,7 @@ fn draw_help(f: &mut Frame, back: bool) {
         Line::from("  → / ←      show or hide the items of a group"),
         Line::from("  ↑ / ↓      move (or j / k)"),
         Line::from("  a          select everything / nothing"),
+        Line::from("  :          settings & commands palette"),
         Line::from(if back { "  q / esc    back to the menu, nothing deleted" } else { "  q / esc    quit without deleting anything" }),
         Line::default(),
         Line::from("Symbols".bold()),
@@ -529,7 +615,7 @@ fn draw_help(f: &mut Frame, back: bool) {
         Line::default(),
         Line::from("press any key".dark_gray()),
     ];
-    let [area] = Layout::vertical([Constraint::Length(21)]).flex(Flex::Center).areas(f.area());
+    let [area] = Layout::vertical([Constraint::Length(22)]).flex(Flex::Center).areas(f.area());
     let [area] = Layout::horizontal([Constraint::Length(84)]).flex(Flex::Center).areas(area);
     f.render_widget(Clear, area);
     let block = Block::bordered().title(" pureko help ".bold()).border_style(Style::new().cyan());

@@ -240,6 +240,9 @@ pub enum Action {
     Trash,
     /// Picked by hand: delete for good. Checked against the wider hand-pick rules.
     RemovePicked,
+    /// Sign-in data of a still-installed app: moved into pureko's private vault for a few days
+    /// (`pureko restore`), then removed automatically.
+    SetAside,
     /// Forget the privacy permissions macOS keeps for this bundle id (`tccutil reset All`).
     Forget(String),
     /// Let the owning tool clean its own cache (it knows its locks and read-only files).
@@ -254,6 +257,7 @@ impl Action {
             Self::Logs => "logs",
             Self::AdminEmpty => "admin_empty",
             Self::Trash => "trash",
+            Self::SetAside => "set_aside",
             Self::Forget(_) => "forget",
             Self::Run { .. } => "run",
         }

@@ -55,6 +55,15 @@ pub fn signed_in(dir: &Path) -> bool {
     look(dir).signed_in
 }
 
+/// Whether `path` itself is a sign-in file/folder (e.g. `Cookies`, `IndexedDB`, `*.binarycookies`)
+/// or a directory holding one.
+pub fn is_or_has_sign_in(path: &Path) -> bool {
+    if path.file_name().is_some_and(|n| is_sign_in(&n.to_string_lossy())) {
+        return true;
+    }
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) && signed_in(path)
+}
+
 fn walk(dir: &Path, depth: usize, profile: &mut Profile) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {

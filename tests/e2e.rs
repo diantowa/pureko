@@ -154,3 +154,72 @@ fn json_preview_explains_every_item_and_deletes_nothing() {
         assert!(path.exists(), "{} should not be deleted by --json", path.display());
     }
 }
+
+#[test]
+fn config_and_set_aside_restore_and_purge_work_end_to_end() {
+    let home = fresh_home("e2e-stage3");
+    let no_tools = home.join("empty-bin");
+    fs::create_dir_all(&no_tools).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pureko"))
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &no_tools)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // Config defaults, set, get, and JSON output.
+    let get_default = run(&["config", "get", "level"]);
+    assert!(get_default.status.success());
+    assert_eq!(String::from_utf8_lossy(&get_default.stdout).trim(), "plain");
+
+    let set_tech = run(&["config", "level", "technical"]);
+    assert!(set_tech.status.success());
+    assert!(home.join(".config/pureko/config.toml").is_file());
+    let get_tech = run(&["config", "get", "level"]);
+    assert_eq!(String::from_utf8_lossy(&get_tech.stdout).trim(), "technical");
+
+    let cfg_json = run(&["config", "--json"]);
+    assert!(cfg_json.status.success());
+    assert!(String::from_utf8_lossy(&cfg_json.stdout).contains("\"level\":\"technical\""));
+
+    // Deleting a sign-in profile refuses without --risky, and sets aside with --risky --yes.
+    let cookies = home.join(".cache/agent-browser/Default/Cookies");
+    fill(&cookies, 64 * 1024);
+    let profile = home.join(".cache/agent-browser");
+    let profile_str = profile.display().to_string();
+
+    let refused = run(&["delete", &profile_str, "--yes"]);
+    assert!(!refused.status.success());
+    assert!(cookies.exists(), "refused delete must leave cookies alone");
+
+    let aside = run(&["delete", &profile_str, "--risky", "--yes"]);
+    let aside_out = format!("{}{}", String::from_utf8_lossy(&aside.stdout), String::from_utf8_lossy(&aside.stderr));
+    assert!(aside.status.success(), "set-aside delete failed:\n{aside_out}");
+    assert!(aside_out.contains("Set aside"), "should say it was set aside:\n{aside_out}");
+    assert!(!profile.exists(), "profile should be moved into set-aside vault");
+
+    // `pureko restore --json` lists it, and `pureko restore 1` puts it back.
+    let listed = run(&["restore", "--json"]);
+    assert!(listed.status.success());
+    let listed_out = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed_out.contains("\"count\":1"), "expected 1 set-aside item:\n{listed_out}");
+
+    let restored = run(&["restore", "1"]);
+    assert!(restored.status.success(), "restore failed: {}", String::from_utf8_lossy(&restored.stderr));
+    assert!(cookies.exists(), "cookies should be back after restore");
+
+    // Set aside again and immediately purge to reclaim space.
+    assert!(run(&["delete", &profile_str, "--risky", "--yes"]).status.success());
+    assert!(!profile.exists());
+    let purged = run(&["restore", "--purge", "--yes"]);
+    assert!(purged.status.success(), "purge failed: {}", String::from_utf8_lossy(&purged.stderr));
+    let empty_list = run(&["restore", "--json"]);
+    assert!(String::from_utf8_lossy(&empty_list.stdout).contains("\"count\":0"));
+}
