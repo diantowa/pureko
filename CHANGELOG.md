@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - TUI refresh (`r` / `:refresh`): re-scans running processes, free disk space and config thresholds
   live from the start menu, clean screen and uninstall screen (and auto-rescans when `idle_days` or
