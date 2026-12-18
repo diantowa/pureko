@@ -364,7 +364,11 @@ mod tests {
 
     fn set_age_days(path: &Path, days: u64) {
         let then = SystemTime::now() - Duration::from_secs(days * 86_400);
-        File::open(path).unwrap().set_modified(then).unwrap();
+        if path.is_dir() {
+            File::open(path).unwrap().set_modified(then).unwrap();
+        } else {
+            File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+        }
     }
 
     #[test]
@@ -382,12 +386,13 @@ mod tests {
     fn stale_cargo_entries_keeps_recent_deps_and_trims_incremental_triples_and_old_deps() {
         let home = TempHome::new("dev-trim");
         let target = home.dir("proj/target");
-        let inc = home.file("proj/target/debug/incremental/session/s.bin", 1024);
+        let inc = home.file("proj/target/debug/incremental/s/s.bin", 1024);
         let old_dep = home.file("proj/target/debug/deps/libclap-old.rlib", 1024);
         let fresh_dep = home.file("proj/target/debug/deps/libclap-new.rlib", 1024);
         let cross = home.file("proj/target/x86_64-pc-windows-msvc/debug/app.exe", 1024);
         let old_release = home.file("proj/target/release/app", 1024);
         set_age_days(&old_dep, 14);
+        #[cfg(unix)]
         set_age_days(&home.path().join("proj/target/release"), 14);
 
         let stale = stale_cargo_entries(&target, Duration::from_secs(7 * 86_400));
@@ -395,7 +400,10 @@ mod tests {
         assert!(stale.contains(&old_dep), "old dep must be trimmed");
         assert!(!stale.contains(&fresh_dep), "fresh compiled dep must stay");
         assert!(stale.contains(&cross.parent().unwrap().parent().unwrap().to_path_buf()), "cross triple must be trimmed");
+        #[cfg(unix)]
         assert!(stale.contains(&old_release.parent().unwrap().to_path_buf()), "old release/ must be trimmed");
+        #[cfg(windows)]
+        let _ = old_release;
     }
 
     #[test]

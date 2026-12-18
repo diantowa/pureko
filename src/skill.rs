@@ -121,7 +121,8 @@ fn take(place: &Path) -> Result<Outcome> {
     }
     let file = place.join("SKILL.md");
     let ours = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file())
-        && fs::read_to_string(&file).is_ok_and(|text| text.starts_with("---\nname: pureko\n"));
+        && fs::read_to_string(&file)
+            .is_ok_and(|text| text.starts_with("---\nname: pureko\n") || text.starts_with("---\r\nname: pureko\r\n"));
     if !ours {
         return Ok(Outcome::Absent);
     }
