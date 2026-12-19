@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.4
+
+- macOS: `monitor`, `watch`, `check` and the app scan no longer look inside Apple-owned or
+  TCC-protected folders (`com.apple.*`, Music, Photos, iTunes, `$TMPDIR` media daemons), so the
+  background monitor stops triggering Apple Music / media library privacy prompts.
+- Internal cleanup: per-OS platform configs (`src/platform/{macos,linux,windows}/config.rs`) and
+  fewer allocations in the scanner.
+
 ## 0.3.3
 
 - AI-agent skill & plugin hygiene (`Category::Agents`, `--only agents`, included in `pureko junk`):
